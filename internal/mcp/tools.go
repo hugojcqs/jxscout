@@ -212,9 +212,12 @@ func (s *Server) registry() []tool {
 			name: "ingest",
 			description: "Fetch a page or a script in scope and everything it loads: its scripts, their chunks and their source maps.\n\n" +
 				"The page is answered at once; its scripts are fetched behind it at the rate limit, then beautified and analysed. " +
+				"A page answered with an error status is saved all the same. " +
 				"A URL outside the scope is refused and nothing is sent: the scope is set when jxscout starts, not here.",
 			schema: schema([]string{"url"}, props{
 				"url": text("An http or https URL on a host in scope."),
+				"body": text("The answer's body, when it is already held, as a proxy recorded it. " +
+					"Nothing is requested for url then, only for what the body loads."),
 				"headers": props{"type": "object", "additionalProperties": props{"type": "string"}, "description": "Request headers, as a session's Cookie or Authorization. " +
 					"They are sent with this URL and with what it loads from the same host, never to another host."},
 			}),
@@ -257,7 +260,9 @@ func (s *Server) registry() []tool {
 				"file":     text(fileHelp),
 				"value":    text(`The matched text as the source has it, quotes included, so start and end with *, any case: "*/api/*".`),
 				"tag":      text(`A tag an analyzer set on the match, as "tainted", "origin-none", "sink-html" or "method-post".`),
-				"unique":   props{"type": "boolean", "default": false, "description": "One item per distinct analyzer and value."},
+				"new_since": text(`A UTC date or time, "2026-12-20" or "2026-12-20 14:00:00": only what its host first showed from then on. ` +
+					"A build renames its files, so a value counts as new by its host, not by its file: this is what a deploy added."),
+				"unique": props{"type": "boolean", "default": false, "description": "One item per distinct analyzer and value."},
 			})),
 			readOnly: true,
 			run:      s.matches,
@@ -462,6 +467,7 @@ func (s *Server) ingest(ctx context.Context, arguments json.RawMessage) any {
 	var args struct {
 		URL     string            `json:"url"`
 		Headers map[string]string `json:"headers"`
+		Body    *string           `json:"body"`
 	}
 	if err := decode(arguments, &args); err != nil {
 		return fail("bad_arguments", err.Error())
@@ -472,7 +478,7 @@ func (s *Server) ingest(ctx context.Context, arguments json.RawMessage) any {
 		return fail("out_of_scope", outOfScope)
 	}
 
-	result, err := ingestion.Ingest(ctx, s.sdk, args.URL, args.Headers)
+	result, err := ingestion.Ingest(ctx, s.sdk, args.URL, args.Headers, args.Body)
 	switch {
 	case errors.Is(err, assetfetcher.ErrOutOfScope):
 		return fail("out_of_scope", "The URL redirects out of the scope. "+outOfScope)
@@ -483,6 +489,9 @@ func (s *Server) ingest(ctx context.Context, arguments json.RawMessage) any {
 	}
 
 	note := "Saved. Its chunks, source maps and analysis follow in the background: overview shows the progress."
+	if result.Status != 0 {
+		note = fmt.Sprintf("The answer was HTTP %d and its page was saved all the same. ", result.Status) + note
+	}
 	if len(result.OutOfScope) > 0 {
 		note += fmt.Sprintf(" %d scripts are on hosts out of scope and were left alone.", len(result.OutOfScope))
 	}
@@ -524,6 +533,7 @@ func (s *Server) matches(ctx context.Context, arguments json.RawMessage) any {
 		File     string   `json:"file"`
 		Value    string   `json:"value"`
 		Tag      string   `json:"tag"`
+		NewSince string   `json:"new_since"`
 		Unique   bool     `json:"unique"`
 		page
 	}{page: page{Limit: 50}}
@@ -541,6 +551,15 @@ func (s *Server) matches(ctx context.Context, arguments json.RawMessage) any {
 	w.any("value", args.Value)
 	if args.Tag != "" {
 		w.any("tags", `*"`+args.Tag+`"*`)
+	}
+	if args.NewSince != "" {
+		var valid bool
+		if err := s.sdk.Database.GetContext(ctx, &valid, `SELECT datetime(?) IS NOT NULL`, args.NewSince); err != nil || !valid {
+			return fail("bad_arguments", `new_since is a UTC date or time: "2026-12-20" or "2026-12-20 14:00:00".`)
+		}
+		w.sql = append(w.sql, `EXISTS (SELECT 1 FROM seen WHERE seen.host = matches.host AND seen.analyzer = matches.analyzer
+			AND seen.value = matches.value AND datetime(seen.first_seen) >= datetime(?))`)
+		w.args = append(w.args, args.NewSince)
 	}
 
 	// With MIN(file), SQLite takes line, tags and extra from that same row.

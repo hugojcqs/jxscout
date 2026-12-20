@@ -25,6 +25,9 @@ import { sourceAnalyzerBuilder } from "./tree-analyzers/sources";
 import { sinkAnalyzerBuilder } from "./tree-analyzers/sinks";
 import { messageListenerAnalyzerBuilder } from "./tree-analyzers/listeners";
 import { requestAnalyzerBuilder } from "./tree-analyzers/requests";
+import { routeAnalyzerBuilder } from "./tree-analyzers/routes";
+import { accessCheckAnalyzerBuilder } from "./tree-analyzers/access-checks";
+import { cspAnalyzerBuilder } from "./tree-analyzers/csp";
 
 /**
  * Parses a file as what it most likely is, then as the rest. The parser does
@@ -80,6 +83,9 @@ const ANALYZERS = {
   source: sourceAnalyzerBuilder,
   sink: sinkAnalyzerBuilder,
   request: requestAnalyzerBuilder,
+  route: routeAnalyzerBuilder,
+  "access-check": accessCheckAnalyzerBuilder,
+  csp: cspAnalyzerBuilder,
   "robust-paths": robustPathsAnalyzerBuilder,
   regex: regexAnalyzerBuilder,
   graphql: graphqlAnalyzerBuilder,
@@ -148,12 +154,67 @@ export function analyzeFile(
     results.push(...templateSinks(filePath, args.source, args.position));
   }
 
+  const obfuscation = obfuscationOf(args.source);
+  if (obfuscation) {
+    // Few matches in such a file say little: its names and strings are hidden from every analyzer.
+    const top = args.position(0);
+    results.push({
+      filePath,
+      analyzerName: "obfuscation",
+      value: obfuscation.kind,
+      start: top,
+      end: top,
+      tags: { obfuscated: true },
+      extra: obfuscation,
+    });
+  }
+
   // Every match carries the file's vendor/app/inline classification, so a
   // reader can leave third-party bundles out without reading the file name.
-  const fileCategory = classifyFileName(filePath);
+  const fileCategory = classifyFileName(filePath, args.source);
   for (const match of results) {
     match.tags[`file-category-${fileCategory}`] = true;
+    if (CLOUD_STORAGE.test(match.value)) {
+      match.tags["cloud-storage"] = true;
+    }
+    if (INTERNAL_HOST.test(match.value)) {
+      match.tags["internal-host"] = true;
+    }
+    // A whole handler or a whole bundle is no value to read in a list: the line says where the rest is.
+    if (match.value.length > MAX_VALUE) {
+      match.value = `${match.value.slice(0, MAX_VALUE)}…`;
+    }
   }
 
   return results;
 }
+
+const MAX_VALUE = 400;
+
+// A bucket or a store a page reads from or writes to, by its host.
+const CLOUD_STORAGE =
+  /\b[\w.-]+\.s3[.-][\w.-]*amazonaws\.com|\bs3:\/\/[\w.-]+|\bstorage\.googleapis\.com\/[\w.-]+|\b[\w-]+\.storage\.googleapis\.com|\bgs:\/\/[\w.-]+|\b[\w-]+\.blob\.core\.windows\.net|\b[\w-]+\.firebaseio\.com|\b[\w-]+\.firebasestorage\.app|\bfirebasestorage\.googleapis\.com|\b[\w-]+\.digitaloceanspaces\.com|\b[\w-]+\.r2\.cloudflarestorage\.com/i;
+// An address or a name that only resolves inside somebody's network.
+const INTERNAL_HOST =
+  /\/\/(10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|localhost|127\.0\.0\.1|[\w.-]+\.(internal|local|corp|lan|intranet))(?=[:/"'`]|$)/i;
+
+/** How a file hides its code, when it does. */
+const obfuscationOf = (source: string): { kind: string; count: number } | null => {
+  const count = (pattern: RegExp) => source.match(pattern)?.length ?? 0;
+  const hexNames = count(/\b_0x[0-9a-f]{4,}\b/g);
+  if (hexNames >= 20) {
+    return { kind: "string-array", count: hexNames };
+  }
+  const packed = count(/eval\(function\(p,\s*a,\s*c,\s*k,\s*e,\s*[dr]\)/g);
+  if (packed > 0) {
+    return { kind: "packer", count: packed };
+  }
+  const jsfuck = count(/[[\]()!+]{200,}/g);
+  if (jsfuck > 0) {
+    return { kind: "jsfuck", count: jsfuck };
+  }
+  const escapes = count(/\\x[0-9a-f]{2}/gi);
+  return escapes >= 300 && escapes * 40 > source.length
+    ? { kind: "escaped-strings", count: escapes }
+    : null;
+};

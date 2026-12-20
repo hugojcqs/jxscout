@@ -10,8 +10,9 @@ export const HOSTNAME_ANALYZER_NAME = "hostname";
 // - Allows only letters, numbers, hyphens, and dots
 // - Each label must start and end with a letter or number
 // - Labels cannot start or end with hyphens
+// shortcut: a fixed list of endings, since "input.type" and "move.line" have a host's shape; take the public suffix list when a real host is missed.
 const HOSTNAME_REGEX = new RegExp(
-  `^(?!.*\\.(js|ts|jsx|tsx|html|css|json|md|txt|xml|yaml|yml|svg|png|jpg|jpeg|gif|webp|ico|woff|woff2|ttf|eot|otf|mp4|webm|mp3|wav|pdf|zip|tar|gz|rar|7z|sql|db|sqlite|env|log|lock|map|min|bundle|config|conf|ini|toml|lock|pem|key|crt|cer|p12|pfx|bak|tmp|temp)$)[a-zA-Z0-9][a-zA-Z0-9-]{0,61}[a-zA-Z0-9](?:\\.[a-zA-Z0-9][a-zA-Z0-9-]{0,61}[a-zA-Z0-9])*\\.[a-zA-Z]{2,4}$`,
+  `^[a-zA-Z0-9][a-zA-Z0-9-]{0,61}[a-zA-Z0-9](?:\\.[a-zA-Z0-9][a-zA-Z0-9-]{0,61}[a-zA-Z0-9])*\\.(com|net|org|io|dev|app|co|ai|cloud|edu|gov|mil|info|biz|xyz|tech|site|online|store|shop|blog|uk|de|fr|nl|be|eu|us|ca|au|jp|cn|br|ru|es|it|ch|se|pl|internal|local|corp|lan|intranet)$`,
   "i"
 );
 

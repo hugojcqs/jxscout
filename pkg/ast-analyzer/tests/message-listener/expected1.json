@@ -348,7 +348,6 @@
       "column": 106
     },
     "tags": {
-      "origin-none": true,
       "target-unknown": true,
       "handler-sink": true,
       "tainted": true,

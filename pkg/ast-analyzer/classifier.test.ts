@@ -59,6 +59,14 @@ describe("classifyFileName", () => {
     expect(classifyFileName("src/components/Foo.tsx")).toBe("app");
   });
 
+  it("reads what a source map or a licence says where the name says nothing", () => {
+    expect(classifyFileName("/p/sourcemaps/ab12cd34/node_modules/axios/lib/axios.js")).toBe("vendor");
+    expect(classifyFileName("/p/h/_next/static/chunks/36ae8ddb.75dc4e4ee0de9212.js")).toBe("vendor");
+    expect(classifyFileName("/p/h/_next/static/chunks/6741-8822ad0fc6bcd8d9.js")).toBe("unknown");
+    expect(classifyFileName("0abcd1234.js", "/*! For license information see x.LICENSE.txt */\n!function(){}")).toBe("vendor");
+    expect(classifyFileName("0abcd1234.js", "(self.webpackChunk=self.webpackChunk||[]).push([[1],{}])")).toBe("unknown");
+  });
+
   it("handles full paths (uses basename)", () => {
     expect(classifyFileName("/project/js/vendor/jquery.js")).toBe("vendor");
     expect(classifyFileName("/project/js/main.js")).toBe("app");

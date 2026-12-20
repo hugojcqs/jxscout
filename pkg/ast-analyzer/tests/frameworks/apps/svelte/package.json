@@ -1,0 +1,2 @@
+{"name":"fixture-svelte","private":true,"type":"module","scripts":{"build":"vite build"},
+ "devDependencies":{"vite":"^5.4.8","svelte":"^5.1.0","@sveltejs/vite-plugin-svelte":"^4.0.0"}}

@@ -121,6 +121,9 @@ const describe = (args: AnalyzerParams, listener: Listener): AnalyzerMatch => {
       if (sink) {
         seen.add(node);
         const flow = sink.value ? flowInto(args.ast, sink.value, at) : null;
+        if (sink.quiet && !flow) {
+          return;
+        }
         sinks.push({
           sink: sink.name,
           kind: sink.kind,
@@ -153,7 +156,8 @@ const describe = (args: AnalyzerParams, listener: Listener): AnalyzerMatch => {
     start: args.position(listener.node.start),
     end: args.position(listener.node.end),
     tags: {
-      [`origin-${origin}`]: true,
+      // Only a window hears from any page: a port or a worker has no origin to check.
+      ...(listener.target === "window" && { [`origin-${origin}`]: true }),
       [`target-${listener.target}`]: true,
       ...(sinks.length > 0 && { "handler-sink": true }),
       ...(fromMessage && { tainted: true }),

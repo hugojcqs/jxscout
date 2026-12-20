@@ -2,8 +2,10 @@ package ingestion
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -15,6 +17,7 @@ import (
 type extractedJS struct {
 	scriptURLs    []string // script URLs
 	inlineScripts []string // actual scripts that were inlined
+	metaPolicy    string   // <meta http-equiv="Content-Security-Policy">
 }
 
 func extractJS(htmlContent string, pageURL string) (extractedJS, error) {
@@ -28,10 +31,100 @@ func extractJS(htmlContent string, pageURL string) (extractedJS, error) {
 		return extractedJS{}, errutil.Wrap(err, "failed to parse url")
 	}
 
+	inline := extractInlineJavascript(doc)
+	if handlers := extractHandlers(doc); handlers != "" {
+		inline = append(inline, handlers)
+	}
+
+	metaPolicy := ""
+	doc.Find("meta[http-equiv][content]").EachWithBreak(func(_ int, s *goquery.Selection) bool {
+		if strings.EqualFold(s.AttrOr("http-equiv", ""), "Content-Security-Policy") {
+			metaPolicy = s.AttrOr("content", "")
+		}
+		return metaPolicy == ""
+	})
+
 	return extractedJS{
 		scriptURLs:    extractJavascriptURLs(doc, base),
-		inlineScripts: extractInlineJavascript(doc),
+		inlineScripts: inline,
+		metaPolicy:    metaPolicy,
 	}, nil
+}
+
+// A javascript: URL that does nothing, as every placeholder link has.
+var idleScriptURL = regexp.MustCompile(`^\s*(void\s*\(?\s*0?\s*\)?|undefined|false|true|return false)?\s*;?\s*$`)
+
+const maxHandlers = 500
+
+// extractHandlers gathers the code a page holds in its attributes, onclick=
+// and href="javascript:", as one script of one function each: the analyzers
+// read a sink there as they do anywhere.
+// shortcut: one handler that does not parse costs the file its analysis, as a server-side template left in the page would; save one file per handler when that is seen.
+func extractHandlers(doc *goquery.Document) string {
+	var out strings.Builder
+	seen := map[string]bool{}
+	add := func(s *goquery.Selection, attribute, code string) {
+		code = strings.TrimSpace(code)
+		if code == "" || seen[code] || len(seen) >= maxHandlers {
+			return
+		}
+		seen[code] = true
+		// A line comment in the handler would take the closing brace with it.
+		fmt.Fprintf(&out, "(function (event) { %s\n}); // <%s> %s\n", code, goquery.NodeName(s), attribute)
+	}
+
+	doc.Find("*").Each(func(_ int, s *goquery.Selection) {
+		for _, a := range s.Nodes[0].Attr {
+			name := strings.ToLower(a.Key)
+			switch {
+			case strings.HasPrefix(name, "on") && len(name) > 2:
+				add(s, name, a.Val)
+			case name == "href" || name == "src" || name == "action" || name == "formaction":
+				scheme, code, ok := strings.Cut(strings.TrimSpace(a.Val), ":")
+				if !ok || !strings.EqualFold(scheme, "javascript") || idleScriptURL.MatchString(code) {
+					continue
+				}
+				if decoded, err := url.PathUnescape(code); err == nil {
+					code = decoded
+				}
+				add(s, name, code)
+			}
+		}
+	})
+
+	if out.Len() == 0 {
+		return ""
+	}
+	return "// The code in this page's attributes: event handlers and javascript: URLs.\n" + out.String()
+}
+
+// policyScript is the page's Content-Security-Policy as an expression the csp
+// analyzer reads: whether a sink can fire depends on it. Empty when nothing is
+// known, as for a body a caller handed in without its headers.
+func policyScript(header string, reportOnly, fetched bool, meta string) string {
+	type policy struct {
+		Policy string `json:"content-security-policy"`
+		From   string `json:"from"`
+	}
+	var policies []policy
+	if header != "" {
+		from := "header"
+		if reportOnly {
+			from = "report-only header"
+		}
+		policies = append(policies, policy{header, from})
+	}
+	if meta != "" {
+		policies = append(policies, policy{meta, "meta"})
+	}
+	if len(policies) == 0 {
+		if !fetched {
+			return ""
+		}
+		policies = []policy{{"", "none"}}
+	}
+	encoded, _ := json.Marshal(policies)
+	return "// The page's Content-Security-Policy.\n(" + string(encoded) + ")"
 }
 
 // The elements that name a script: the ones a browser loads, the ones it is

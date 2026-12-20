@@ -672,7 +672,8 @@
     "tags": {
       "is-url": true,
       "api": true,
-      "file-category-app": true
+      "file-category-app": true,
+      "internal-host": true
     },
     "extra": {
       "hostname": "192.168.1.1",

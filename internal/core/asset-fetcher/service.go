@@ -59,6 +59,12 @@ type Response struct {
 	Body   string
 	// SourceMap is the SourceMap response header: where the script's map is, when no comment says it.
 	SourceMap string
+	// Policy is the Content-Security-Policy header. ReportOnly says it is the
+	// report-only one, which blocks nothing.
+	Policy     string
+	ReportOnly bool
+	// Fetched says the answer came over the network, so that a header it lacks is known to be absent.
+	Fetched bool
 }
 
 type AssetFetcher interface {
@@ -224,5 +230,14 @@ func (s *assetFetcherImpl) Get(ctx context.Context, url string, headers map[stri
 		sourceMap = resp.Header.Get("X-SourceMap")
 	}
 
-	return Response{Status: resp.StatusCode, Body: string(body), SourceMap: sourceMap}, nil
+	policy, reportOnly := resp.Header.Get("Content-Security-Policy"), false
+	if policy == "" {
+		policy = resp.Header.Get("Content-Security-Policy-Report-Only")
+		reportOnly = policy != ""
+	}
+
+	return Response{
+		Status: resp.StatusCode, Body: string(body), SourceMap: sourceMap,
+		Policy: policy, ReportOnly: reportOnly, Fetched: true,
+	}, nil
 }

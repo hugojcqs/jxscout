@@ -11,7 +11,9 @@ starts `jxscout mcp`, and the agent drives it with seven tools.
 
 `ingest` fetches a page or a script, and a pipeline follows what it finds:
 
-1. the scripts the page loads and its inline scripts are saved,
+1. the scripts the page loads and its inline scripts are saved, with the code
+   in its attributes (`onclick=`, `href="javascript:"`) and its
+   Content-Security-Policy,
 2. each file is beautified with prettier,
 3. each script is searched for the scripts it can load and for its source map;
    those go back to step 2, and a source map is reversed into its original
@@ -42,26 +44,44 @@ build replaces the old file. Anywhere else it chooses the content
 (`load-scripts.php?load=a`) and each value is a file of its own.
 
 A file the parser could not read whole has a `parse-error` match on the line
-where it stopped: its other matches are incomplete.
+where it stopped: its other matches are incomplete. A file whose names and
+strings are hidden has an `obfuscation` match on its first line: few matches
+there say little. jxscout does not undo the obfuscation.
+
+`<script>.map` is a guess. Once three scripts of a directory have no map and
+none has one, the rest of that directory is not asked.
 
 ### What the analyzers say
 
 | Analyzer | A match | Tags to filter on |
 |---|---|---|
 | `request` | one call that sends a request (`fetch`, `axios`, `$.ajax`, `XMLHttpRequest`, `sendBeacon`, `WebSocket`, `EventSource`), as `POST /api/v2/orders/{id}/refund`; `extra` has the body keys, the header names and the query keys | `method-post`, `api-fetch` |
-| `sink` | a place where a value becomes HTML, code, a navigation, a URL attribute or a template, in plain DOM, jQuery, and the code React, Vue, Angular and Svelte compile to; in a `.vue` or `.svelte` file, `v-html` and `{@html}` too | `sink-html`, `sink-code`, `sink-navigation`, `tainted` |
+| `sink` | a place where a value becomes HTML, code, a navigation, a URL attribute or a template, in plain DOM, jQuery, Lit, a router's `push` and `navigate`, and the code React, Vue, Angular and Svelte compile to; in a `.vue` or `.svelte` file, `v-html` and `{@html}` too; a Trusted Types policy that passes its input through | `sink-html`, `sink-code`, `sink-navigation`, `sink-trust-bypass`, `tainted`, `sanitized` |
 | `source` | a read of what an attacker can set: the URL, `window.name`, the referrer, storage, a cookie, a router's query and parameters | `source-url`, `source-route` |
-| `message-listener` | a `message` handler, with how it checks the sender and the sinks its code reaches | `origin-none`, `origin-weak`, `origin-checked`, `handler-sink` |
+| `message-listener` | a `message` handler, with how it checks the sender and the sinks its code reaches; the `origin-` tags are set on a window's handler alone, since a worker's or a port's message has no origin to check | `target-window`, `origin-none`, `origin-weak`, `origin-checked`, `handler-sink` |
+| `route` | a page of the application, from a React Router, Vue Router or Angular route table, a `<Route>` or Next.js's build manifest; `extra` has its guards, its `meta` keys and the chunk it loads. Each is a page to `ingest` | `route-dynamic`, `guarded` |
+| `access-check` | a role or a permission the code compares against, as `admin` or `orders:refund` | |
+| `csp` | a page's Content-Security-Policy and what it leaves open, in the page's inline files | `csp-none`, `csp-report-only`, `csp-unsafe-inline`, `csp-unsafe-eval`, `csp-wildcard` |
 | `postmessage` | a message sent | `target-origin-wildcard` |
 | `robust-paths` | a path or a URL in a string, a template or a concatenation | |
 | `secrets` | a key or a token, one match per place, each rule that fired as a tag | `secret-type-…` |
 
-`tainted` on a sink means a source reaches it inside the same function, directly
-or through a variable; `extra.from` names the source. A sink without the tag is
-not cleared: its value may come from another function or another file.
+`tainted` on a sink means a source reaches it: directly, through a variable, or
+as the argument of a call to the function the sink is in, within one file;
+`extra.from` names the source and `extra.via` the way. `sanitized` means the
+value went through `DOMPurify.sanitize` or the like first. A sink without
+`tainted` is not cleared: its value may come from another file, or through a
+library's own function.
 
 A constant given once in the same file is put in the paths that use it, so
-`` `${API}/orders/${id}` `` reads `/api/v2/orders/{id}`.
+`` `${API}/orders/${id}` `` reads `/api/v2/orders/{id}`. A request made through
+`axios.create({baseURL})` or through the file's own wrapper around `fetch` has
+the client's base and headers, tagged `via-wrapper` for a wrapper.
+
+Every match also says what its file is (`file-category-app`, `-vendor`,
+`-inline`, `-unknown`), from the file's name, a `node_modules/` in a source
+map's path, or a licence banner. A value that names a bucket is tagged
+`cloud-storage`, one that names a private address `internal-host`.
 
 ## Requirements
 
@@ -116,10 +136,10 @@ The server speaks the handshake revisions of the protocol (`2024-11-05` to
 | Tool | |
 |---|---|
 | `overview` | the scope, the files by kind and host, the matches by analyzer, and what the pipeline still has to do |
-| `ingest` | fetch a URL in scope and what it loads, with optional request headers |
+| `ingest` | fetch a URL in scope and what it loads, with optional request headers; with `body`, analyse an answer already held and request only what it loads. An error page is kept: it often loads the whole application |
 | `fetches` | every URL jxscout was led to and its outcome, by outcome, source or URL |
 | `files` | the saved files: kind, host, the URL they came from, number of matches |
-| `matches` | what the analyzers found, by analyzer, host, file, value or tag; `unique` for one item per value |
+| `matches` | what the analyzers found, by analyzer, host, file, value or tag; `unique` for one item per value; `new_since` for what a host first showed from a date on, which is what a deploy added |
 | `read` | lines of a saved file, numbered |
 | `search` | a regular expression over the saved files |
 

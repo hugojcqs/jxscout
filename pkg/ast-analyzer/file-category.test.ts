@@ -14,6 +14,34 @@ function withFixture(name: string, content: string): string {
   return filePath;
 }
 
+describe("analyzeFile tags for the whole file", () => {
+  it("tags a bucket and an internal address, and no public host", () => {
+    const p = withFixture(
+      "hosts.js",
+      `const a = "https://my-bucket.s3.eu-west-1.amazonaws.com/uploads/";\nconst b = "http://10.0.3.17:8080/admin";\nconst c = "https://api.example.com/v1";\n`
+    );
+    const tags = (line: number) =>
+      analyzeFile(p, ["robust-paths"]).find((m) => m.start.line === line)!.tags;
+    expect(tags(1)["cloud-storage"]).toBe(true);
+    expect(tags(2)["internal-host"]).toBe(true);
+    expect(tags(3)["cloud-storage"] ?? tags(3)["internal-host"]).toBeUndefined();
+  });
+
+  it("says a file is obfuscated, and says nothing of a plain one", () => {
+    const names = Array.from({ length: 25 }, (_, i) => `var _0x${(4096 + i).toString(16)}a = ${i};`);
+    const hidden = analyzeFile(withFixture("hidden.js", names.join("\n")), ["sink"]);
+    expect(hidden.find((m) => m.analyzerName === "obfuscation")?.value).toBe("string-array");
+    const plain = analyzeFile(withFixture("plain.js", `el.innerHTML = x;\n`), ["sink"]);
+    expect(plain.some((m) => m.analyzerName === "obfuscation")).toBe(false);
+  });
+
+  it("cuts a value too long to read in a list", () => {
+    // A constant written to a sink is no sink: the value has to be somebody's.
+    const p = withFixture("long.js", `el.innerHTML = x + "${"a".repeat(1000)}";\n`);
+    expect(analyzeFile(p, ["sink"])[0].value.length).toBe(401);
+  });
+});
+
 describe("analyzeFile file-category tags", () => {
   it("tags matches from app files with file-category-app", () => {
     const p = withFixture("dashboard.js", `const url = "/api/users";\n`);

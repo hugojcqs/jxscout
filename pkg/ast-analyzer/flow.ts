@@ -1,7 +1,12 @@
 import {
   N,
   bare,
+  callsOf,
   chain,
+  constantOf,
+  declared,
+  names as boundNames,
+  storedIn,
   functionOf,
   isFunction,
   isRead,
@@ -36,6 +41,22 @@ export interface Listener {
 }
 
 const WINDOW = /^(window|self|globalThis|top|parent)?$/;
+// One sender, and no origin to check.
+const ONE_SENDER = /(^|\.)[\w$]*(port\d?|ws|socket|worker|channel|eventSource|sse)$/i;
+const ONE_SENDER_CLASS =
+  /^(Worker|SharedWorker|MessageChannel|BroadcastChannel|WebSocket|EventSource|RTCPeerConnection)$/;
+
+// What takes the markup or the scheme out of a value. A number is neither.
+const SANITIZER =
+  /(^|\.)(sanitize[A-Za-z]*|escapeHtml|escapeHTML|escape|encodeURIComponent|encodeURI|filterXSS|xss|parseInt|parseFloat|Number)$|^(he|entities)\.(encode|escape)$/;
+
+/** The sanitiser a value goes through as a whole, in place or under a name bound once. */
+export const sanitizerOf = (value: N, around: N[]): string | null => {
+  let node = unwrap(value);
+  node = constantOf(node, around)?.value ?? node;
+  const name = node?.type === "CallExpression" ? chain(node.callee) : null;
+  return name && SANITIZER.test(name) ? name : null;
+};
 
 const namesOf = (pattern: N, out: string[] = []): string[] => {
   pattern = pattern?.type === "AssignmentPattern" ? pattern.left : pattern;
@@ -154,8 +175,14 @@ export const findListeners = (ast: N): Listener[] => {
   const add = (node: N, path: N[], receiver: N | undefined, handler: N) => {
     const name = receiver ? chain(receiver) : "";
     const written = name === null ? "?" : name;
-    // A socket, a worker or a port has one sender, and no origin to check.
-    if (/(^|\.)(port\d?|ws|socket|worker|channel|eventSource|sse)$/i.test(written)) {
+    // A minifier's `n.onmessage` says nothing: what n was given does.
+    const held = receiver && constantOf(receiver, path)?.value;
+    const given = (held && held.type !== "NewExpression" && chain(held)) || written;
+    if (
+      ONE_SENDER.test(written) ||
+      ONE_SENDER.test(given.replace(/\(\)$/, "")) ||
+      (held?.type === "NewExpression" && ONE_SENDER_CLASS.test(chain(held.callee) ?? ""))
+    ) {
       return;
     }
     const fn = functionOf(ast, handler, path);
@@ -169,7 +196,10 @@ export const findListeners = (ast: N): Listener[] => {
       node,
       path: [...path],
       receiver: written,
-      target: WINDOW.test(bare(written)) || WINDOW.test(written) ? "window" : "unknown",
+      target:
+        WINDOW.test(bare(given)) || WINDOW.test(given) || /(^|\.)contentWindow$/.test(given)
+          ? "window"
+          : "unknown",
       handlers,
     });
   };
@@ -229,14 +259,16 @@ const NOT_PAYLOAD =
 export interface Flow {
   /** The source the value comes from, `message` for a message handler's event. */
   from: string;
-  /** `direct`: read in the sink's own expression. `variable`: through names of the same file. */
-  via: "direct" | "variable";
+  /** `direct`: read in the sink's own expression. `variable`: through names of the same file. `call`: handed to the sink's function by a caller. */
+  via: "direct" | "variable" | "call";
+  /** The call that hands the value in. */
+  call?: N;
 }
 
 /**
  * Whether a value comes from something a visitor or another page chooses,
- * as far as one file's names say. No call is followed: a value a function
- * returns is not known.
+ * as far as one file's names say. A parameter is followed to the calls of its
+ * function, two calls up; a value a function returns is not known.
  */
 export const flowInto = (ast: N, value: N, around: N[]): Flow | null => {
   const handlers = handlersOf(ast);
@@ -268,11 +300,29 @@ export const flowInto = (ast: N, value: N, around: N[]): Flow | null => {
     return names.event.has(node.name) && !who ? "message" : null;
   };
 
-  const visit = (expression: N, scope: N[], depth: number): string | null => {
+  const visit = (
+    expression: N,
+    scope: N[],
+    depth: number,
+    calls: number
+  ): { from: string; call?: N } | null => {
+    // const { hash } = location: the name is given the whole of it.
+    const whole = unwrap(expression);
+    if (
+      whole?.type === "Identifier" &&
+      whole.name === "location" &&
+      !declared("location", scope)
+    ) {
+      return { from: "location" };
+    }
     let from: string | null = null;
     const read: N[] = [];
+    const members: N[] = [];
     walkPath(expression, [], (node, path) => {
       if (from) {
+        return false;
+      }
+      if (node.type === "CallExpression" && SANITIZER.test(chain(node.callee) ?? "")) {
         return false;
       }
       const parent = path[path.length - 2];
@@ -280,30 +330,75 @@ export const flowInto = (ast: N, value: N, around: N[]): Flow | null => {
       if (!from && isRead(node, parent)) {
         read.push(node);
       }
+      if (!from && node.type === "MemberExpression") {
+        members.push(node);
+      }
     });
-    if (from || depth >= 3) {
-      return from;
+    if (from) {
+      return { from };
+    }
+    if (depth >= 3) {
+      return null;
+    }
+    // o.a = location.hash, then o.a read: the property holds what was put in it.
+    for (const member of members) {
+      for (const store of storedIn(ast, member, scope)) {
+        if (seen.has(store.value)) {
+          continue;
+        }
+        seen.add(store.value);
+        const through = visit(store.value, store.path, depth + 1, calls);
+        if (through) {
+          return through;
+        }
+      }
     }
     for (const identifier of read) {
       const found = lookup(identifier.name, scope);
-      for (const value of found?.binding.values ?? []) {
+      if (!found) {
+        continue;
+      }
+      for (const value of found.binding.values) {
         if (seen.has(value) || isFunction(unwrap(value))) {
           continue;
         }
         seen.add(value);
-        from = visit(value, found!.around, depth + 1);
-        if (from) {
-          return from;
+        const through = visit(value, found.around, depth + 1, calls);
+        if (through) {
+          return through;
+        }
+      }
+      // A parameter holds what each caller hands in.
+      const fn = found.around[found.around.length - 1];
+      const param =
+        calls < 2 && isFunction(fn)
+          ? fn.params.find((p: N) => boundNames(p).includes(identifier.name))
+          : undefined;
+      if (!param || seen.has(param)) {
+        continue;
+      }
+      seen.add(param);
+      const at = fn.params.indexOf(param);
+      for (const call of callsOf(ast, fn)) {
+        const argument = call.node.arguments[at];
+        if (!argument || argument.type === "SpreadElement") {
+          continue;
+        }
+        const handed = visit(argument, call.path, 1, calls + 1);
+        if (handed) {
+          return { from: handed.from, call: handed.call ?? call.node };
         }
       }
     }
     return null;
   };
 
-  const direct = visit(value, around, 3);
+  const direct = visit(value, around, 3, 2);
   if (direct) {
-    return { from: direct, via: "direct" };
+    return { from: direct.from, via: "direct" };
   }
-  const through = visit(value, around, 0);
-  return through ? { from: through, via: "variable" } : null;
+  const through = visit(value, around, 0, 0);
+  return through
+    ? { from: through.from, via: through.call ? "call" : "variable", ...(through.call && { call: through.call }) }
+    : null;
 };

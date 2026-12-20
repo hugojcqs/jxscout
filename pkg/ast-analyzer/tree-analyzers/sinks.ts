@@ -1,6 +1,6 @@
 import { AnalyzerMatch, AnalyzerParams } from "../types";
 import { Visitor } from "../walker";
-import { flowInto } from "../flow";
+import { flowInto, sanitizerOf } from "../flow";
 import {
   N,
   bare,
@@ -25,6 +25,8 @@ export interface Sink {
   value?: N;
   /** Angular hands its sanitiser to the instruction that writes the property. */
   sanitizer?: string;
+  /** Every application calls it: reported only for a value somebody else chooses. */
+  quiet?: boolean;
 }
 
 const HTML_PROPERTY = /^(innerHTML|outerHTML|srcdoc|srcDoc)$/;
@@ -34,15 +36,22 @@ const URL_ATTRIBUTE = /^(href|src|action|formaction|data|xlink:href)$/i;
 const ELEMENT_URL = ["href", "src", "action", "formAction", "data", "xlinkHref"];
 const LOADS_URL = /^(a|area|base|iframe|script|form|object|embed|link)$/;
 
+// A client-side router's navigation, and the history library's.
+const ROUTER = /(^|\.)(\$?router|history|navigation)\.(push|replace|navigate|navigateByUrl)$|^navigate$/;
+const ANGULAR_TEMPLATE = /\[(innerHTML|outerHTML|srcdoc)\]\s*=/;
+
 // Called by name, with window. and the like taken off.
-const CALLS: [RegExp, string, (args: N[]) => N][] = [
+const CALLS: [RegExp, string, (args: N[]) => N, quiet?: boolean][] = [
   [/^(eval|execScript)$/, "code", (a) => a[0]],
   [/^Function$/, "code", (a) => a[a.length - 1]],
   [/^document\.(write|writeln)$/, "html", (a) => a[0]],
   [/^(document\.)?location\.(assign|replace)$/, "navigation", (a) => a[0]],
   [/^open$/, "navigation", (a) => a[0]],
-  // A selector that starts with < is markup: reported only for a value somebody else chooses.
-  [/^(\$|jQuery)$/, "html", (a) => a[0]],
+  // A selector that starts with < is markup.
+  [/^(\$|jQuery)$/, "html", (a) => a[0], true],
+  [/^importScripts$/, "script-src", (a) => a[0], true],
+  // Lit's directives that write a string as markup.
+  [/^unsafe(HTML|SVG|Static)$/, "html", (a) => a[0]],
   [/^(\$|jQuery)\.globalEval$/, "code", (a) => a[0]],
   [/^(\$|jQuery)\.parseHTML$/, "html", (a) => a[0]],
   [/^(_|lodash)\.template$/, "template", (a) => a[0]],
@@ -93,7 +102,10 @@ const assigned = (node: N, around: N[]): Sink | null => {
   if (left.type !== "MemberExpression") {
     return null;
   }
-  const property = propertyName(left);
+  // el[p] with p given once says as much as el.innerHTML.
+  const property =
+    propertyName(left) ??
+    (left.computed ? stringOf(constantOf(left.property, around)?.value) : undefined);
   if (!property) {
     return null;
   }
@@ -138,13 +150,31 @@ const called = (node: N, around: N[]): Sink | null => {
   const global = callee.type !== "Identifier" || !declared(callee.name, around);
 
   if (name !== null && global) {
-    for (const [pattern, kind, value] of CALLS) {
+    for (const [pattern, kind, value, quiet] of CALLS) {
       if (pattern.test(name)) {
-        return { name, kind, value: value(args) };
+        return { name, kind, value: value(args), ...(quiet && { quiet }) };
       }
+    }
+    if (ROUTER.test(name)) {
+      return { name, kind: "navigation", value: args[0], quiet: true };
     }
     if (TIMERS.test(name)) {
       return stringy(args[0]) ? { name, kind: "code", value: args[0] } : null;
+    }
+    // A Trusted Types policy that hands its input back turns the protection off for every sink.
+    if (/(^|\.)trustedTypes\.createPolicy$/.test(name)) {
+      const passes = ["createHTML", "createScript", "createScriptURL"].filter((key) => {
+        const fn = unwrap(field(args[1], key));
+        const body = isFunction(fn) && unwrap(fn.body);
+        const returned =
+          body && body.type === "BlockStatement"
+            ? body.body.length === 1 && unwrap(body.body[0].argument)
+            : body;
+        return returned?.type === "Identifier" && returned.name === fn.params[0]?.name;
+      });
+      return passes.length > 0
+        ? { name: `trustedTypes.createPolicy:${passes.join(",")}`, kind: "trust-bypass" }
+        : null;
     }
     if (/^(\$|jQuery)\.extend$/.test(name) && unwrap(args[0])?.value === true) {
       return { name, kind: "prototype-pollution", value: args[2] };
@@ -239,9 +269,14 @@ export const sinkOf = (node: N, around: N[]): Sink | null => {
       if (name === "Function" && !declared(name, around)) {
         return { name, kind: "code", value: node.arguments[node.arguments.length - 1] };
       }
+      if (name && /^(Shared)?Worker$/.test(name) && !declared(name, around)) {
+        return { name, kind: "script-src", value: node.arguments[0], quiet: true };
+      }
       // Svelte 4 compiles {@html x} to an HtmlTag, filled in somewhere else.
       return name && /^HtmlTag(Hydration)?$/.test(name) ? { name, kind: "html" } : null;
     }
+    case "ImportExpression":
+      return { name: "import()", kind: "script-src", value: node.source, quiet: true };
     case "Property": {
       // Vue's render functions and React's props: { innerHTML: x }, { dangerouslySetInnerHTML: { __html: x } }.
       if (around[around.length - 2]?.type !== "ObjectExpression") {
@@ -250,6 +285,11 @@ export const sinkOf = (node: N, around: N[]): Sink | null => {
       const key = propertyName(node);
       if (key === "dangerouslySetInnerHTML") {
         return { name: key, kind: "html", value: field(node.value, "__html") ?? node.value };
+      }
+      // An Angular component's template, kept as a string in the original file.
+      const bound = key === "template" && stringOf(node.value)?.match(ANGULAR_TEMPLATE);
+      if (bound) {
+        return { name: `[${bound[1]}]`, kind: "html" };
       }
       return key && HTML_PROPERTY.test(key) ? { name: key, kind: "html", value: node.value } : null;
     }
@@ -287,9 +327,11 @@ const sinkAnalyzerBuilder = (
       return;
     }
     const flow = sink.value ? flowInto(args.ast, sink.value, ancestors) : null;
-    if (!flow && /^(\$|jQuery)$/.test(sink.name)) {
+    if (!flow && sink.quiet) {
       return;
     }
+    const sanitizer =
+      sink.sanitizer ?? (sink.value ? sanitizerOf(sink.value, ancestors) : null);
     matchesReturn.push({
       filePath: args.filePath,
       analyzerName: SINK_ANALYZER_NAME,
@@ -299,12 +341,20 @@ const sinkAnalyzerBuilder = (
       tags: {
         [`sink-${sink.kind}`]: true,
         ...(flow && { tainted: true }),
+        ...(sanitizer && { sanitized: true }),
       },
       extra: {
         sink: sink.name,
         kind: sink.kind,
         ...(flow && { from: flow.from, via: flow.via }),
-        ...(sink.sanitizer && { sanitizer: sink.sanitizer }),
+        // The caller that hands the value to this function.
+        ...(flow?.call && {
+          call: {
+            line: args.position(flow.call.start).line,
+            text: args.source.slice(flow.call.start, flow.call.end).slice(0, 200),
+          },
+        }),
+        ...(sanitizer && { sanitizer }),
       },
     });
   };
@@ -313,6 +363,7 @@ const sinkAnalyzerBuilder = (
     AssignmentExpression: visit,
     CallExpression: visit,
     NewExpression: visit,
+    ImportExpression: visit,
     Property: visit,
     JSXAttribute: visit,
   } as Visitor;

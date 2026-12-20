@@ -5765,8 +5765,9 @@ const secretsAnalyzerBuilder = (
         return;
       }
 
-      // Skip React internal strings (noise reduction)
+      // Skip React internal strings (noise reduction), and media types: application/vnd.uplanet.bearer-choice is no token.
       if (
+        /^(application|text|image|audio|video|font|multipart|model|message)\/[\w.+-]+$/.test(node.value) ||
         node.value.includes("__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED") ||
         node.value.includes("__REACT_DEVTOOLS_") ||
         node.value.includes("__webpack_")

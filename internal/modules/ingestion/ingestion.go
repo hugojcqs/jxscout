@@ -64,6 +64,8 @@ type Result struct {
 	Kind string `json:"kind"` // html or js
 	// Scripts are the in-scope script URLs an HTML page loads.
 	Scripts []string `json:"scripts,omitempty"`
+	// Status is the answer's status when it is not 200: the page was saved all the same.
+	Status int `json:"status,omitempty"`
 	// OutOfScope are the script URLs left alone, for the caller to widen the scope knowingly.
 	OutOfScope []string `json:"out_of_scope,omitempty"`
 	Inline     int      `json:"inline_scripts,omitempty"`
@@ -291,23 +293,34 @@ func readManifest(ctx context.Context, sdk *jxscouttypes.ModuleSDK, c Candidate,
 // scripts are saved with it; the scripts it loads and the build manifests
 // beside it are queued. The headers are sent with the request and kept with
 // the asset, so that its chunks and source maps are asked for with the same
-// session.
-func Ingest(ctx context.Context, sdk *jxscouttypes.ModuleSDK, rawURL string, headers map[string]string) (Result, error) {
+// session. A body the caller already holds, as a proxy recorded it, is taken
+// as the answer: nothing is requested for that URL, only for what it loads.
+func Ingest(ctx context.Context, sdk *jxscouttypes.ModuleSDK, rawURL string, headers map[string]string, body *string) (Result, error) {
 	c := Candidate{URL: rawURL, Source: SourceIngest, Headers: headers}
 
-	resp, err := sdk.AssetFetcher.Get(ctx, rawURL, headers)
-	switch {
-	case errors.Is(err, assetfetcher.ErrOutOfScope):
-		return Result{}, err // nothing was sent, or a redirect was refused: the scope is not a fetch to record
-	case err != nil:
-		Record(ctx, sdk, c, OutcomeError, err.Error())
-		return Result{}, err
-	case resp.Status != 200:
+	resp := assetfetcher.Response{Status: 200}
+	if body != nil {
+		resp.Body = *body
+	} else {
+		var err error
+		resp, err = sdk.AssetFetcher.Get(ctx, rawURL, headers)
+		switch {
+		case errors.Is(err, assetfetcher.ErrOutOfScope):
+			return Result{}, err // nothing was sent, or a redirect was refused: the scope is not a fetch to record
+		case err != nil:
+			Record(ctx, sdk, c, OutcomeError, err.Error())
+			return Result{}, err
+		}
+	}
+
+	// An error page is kept: it often loads the whole application, sign-in wall or not.
+	isPage := common.DetectContentType(&resp.Body) == common.ContentTypeHTML
+	if resp.Status != 200 && !isPage {
 		Record(ctx, sdk, c, fmt.Sprintf("http_%d", resp.Status), "")
 		return Result{}, fmt.Errorf("the answer is HTTP %d", resp.Status)
 	}
 
-	if common.DetectContentType(&resp.Body) != common.ContentTypeHTML {
+	if !isPage {
 		outcome, detail, err := saveScript(ctx, sdk, c, resp)
 		Record(ctx, sdk, c, outcome, detail)
 		if err != nil {
@@ -319,16 +332,22 @@ func Ingest(ctx context.Context, sdk *jxscouttypes.ModuleSDK, rawURL string, hea
 		return Result{URL: common.ScriptURL(rawURL), Kind: "js"}, nil
 	}
 
-	result, err := savePage(ctx, sdk, rawURL, headers, resp.Body)
+	result, err := savePage(ctx, sdk, rawURL, headers, resp)
 	if err != nil {
 		Record(ctx, sdk, c, OutcomeError, err.Error())
 		return Result{}, err
+	}
+	if resp.Status != 200 {
+		result.Status = resp.Status
+		Record(ctx, sdk, c, OutcomeSaved, fmt.Sprintf("the answer was HTTP %d", resp.Status))
+		return result, nil
 	}
 	Record(ctx, sdk, c, OutcomeSaved, "")
 	return result, nil
 }
 
-func savePage(ctx context.Context, sdk *jxscouttypes.ModuleSDK, rawURL string, headers map[string]string, body string) (Result, error) {
+func savePage(ctx context.Context, sdk *jxscouttypes.ModuleSDK, rawURL string, headers map[string]string, resp assetfetcher.Response) (Result, error) {
+	body := resp.Body
 	htmlURL, err := common.NormalizeHTMLURL(rawURL)
 	if err != nil {
 		return Result{}, err
@@ -351,6 +370,10 @@ func savePage(ctx context.Context, sdk *jxscouttypes.ModuleSDK, rawURL string, h
 	}
 
 	result := Result{URL: htmlURL, Kind: "html", Inline: len(extracted.inlineScripts)}
+
+	if policy := policyScript(resp.Policy, resp.ReportOnly, resp.Fetched, extracted.metaPolicy); policy != "" {
+		extracted.inlineScripts = append(extracted.inlineScripts, policy)
+	}
 
 	for i, content := range extracted.inlineScripts {
 		inlineURL, err := url.JoinPath(common.NormalizeURL(rawURL), fmt.Sprintf("(index).%d.inline.js", i))

@@ -1,7 +1,8 @@
-// Deterministic filename-based classification of JS assets into vendor / app
-// / inline / unknown. Ported from jsrip (core/classifier.py) — vendor = bundled
-// third-party library code, app = first-party application code worth deeper
-// inspection, inline = scripts inlined into HTML. No content scanning.
+// Classification of JS assets into vendor / app / inline / unknown, from the
+// file's name and, where the name says nothing, from how the file begins.
+// Ported from jsrip (core/classifier.py) — vendor = bundled third-party
+// library code, app = first-party application code worth deeper inspection,
+// inline = scripts inlined into HTML.
 
 export type FileCategory = "vendor" | "app" | "inline" | "unknown";
 
@@ -35,10 +36,18 @@ const HEX_HEX_CHUNK_RE = /^[0-9a-f]{6,}[-. ][0-9a-f]{6,}\.js$/i;
 
 const INLINE_RE = /^inline_/i;
 
-export function classifyFileName(filePath: string): FileCategory {
+// Next.js gives a package of node_modules over 160 kB a chunk of its own, named by eight hex digits of the package's hash.
+const NEXT_LIB_CHUNK_RE = /\/_next\/static\/chunks\/(?!\d+\.)[0-9a-f]{8}\.[0-9a-f]{16}\.js$/;
+// A library keeps its licence at the top of the file it ships as.
+const LICENCE_BANNER_RE = /^\s*\/\*[!*][^]{0,400}?(@license|licen[sc]e|copyright|\(c\))/i;
+
+export function classifyFileName(filePath: string, source = ""): FileCategory {
   const normalized = filePath.replace(/\\/g, "/");
   const name = normalized.split("/").pop() || "";
   if (INLINE_RE.test(name)) return "inline";
+  // A file a source map gave back says where it came from.
+  if (/(^|\/)node_modules\//.test(normalized)) return "vendor";
+  if (NEXT_LIB_CHUNK_RE.test(normalized)) return "vendor";
   // Next.js keeps a route's own code under pages/ and app/, whatever the chunk is named: 404-26948649e5c1ab2f.js is the 404 page.
   if (/\/static\/chunks\/(pages|app)\//.test(normalized)) return "app";
 
@@ -51,7 +60,7 @@ export function classifyFileName(filePath: string): FileCategory {
   if (VENDOR_NAME_RE.test(name)) return "vendor";
   // A bundler names a shared chunk by its hash, first-party or not: the name says nothing.
   if (HASH_CHUNK_RE.test(name) || PURE_HASH_RE.test(name) || HEX_HEX_CHUNK_RE.test(name)) {
-    return "unknown";
+    return LICENCE_BANNER_RE.test(source.slice(0, 600)) ? "vendor" : "unknown";
   }
 
   // Everything else is someone's code — including reversed-sourcemap

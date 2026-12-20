@@ -83,6 +83,9 @@ func getSourceMapForAsset(ctx context.Context, asset assetservice.Asset, sdk *jx
 		{
 			name: "url_dot_map",
 			getter: func(ctx context.Context, asset assetservice.Asset, sdk *jxscouttypes.ModuleSDK) (string, error) {
+				if !worthGuessing(ctx, sdk, asset.URL) {
+					return "", errors.New("no script of this directory has a map")
+				}
 				return fmt.Sprintf("%s.map", asset.URL), nil
 			},
 		},
@@ -165,6 +168,27 @@ func getSourceMapForAsset(ctx context.Context, asset assetservice.Asset, sdk *jx
 	}
 
 	return sourceMap{}, false, nil // All methods failed
+}
+
+// mapGuessMisses is how many scripts of one directory may have no map before the rest are not asked.
+const mapGuessMisses = 3
+
+// worthGuessing says whether a script's map is still worth a request: a build
+// publishes its maps for a whole directory or for none of it.
+func worthGuessing(ctx context.Context, sdk *jxscouttypes.ModuleSDK, scriptURL string) bool {
+	directory := scriptURL[:strings.LastIndex(scriptURL, "/")+1]
+	var saved, missed int
+	err := sdk.Database.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(outcome = ?), 0), COALESCE(SUM(outcome LIKE 'http_4%'), 0)
+		FROM fetches
+		WHERE source = ? AND substr(url, 1, ?) = ? AND instr(substr(url, ?), '/') = 0`,
+		ingestion.OutcomeSaved, ingestion.SourceMap, len(directory), directory, len(directory)+1,
+	).Scan(&saved, &missed)
+	if err != nil {
+		sdk.Logger.ErrorContext(ctx, "failed to count the source maps of a directory", "err", err)
+		return true
+	}
+	return saved > 0 || missed < mapGuessMisses
 }
 
 func getSourceMapContentFromDataURI(sourceMapParsedURL *url.URL) (string, error) {

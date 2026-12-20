@@ -54,3 +54,14 @@ function local() { function open(u) {} open(x); } // none
 const s = document.createElement("script"); s.src = x; // script-src
 s.text = x; // code
 img.src = x; // none
+router.push(location.hash.slice(1)); // navigation
+router.push("/home"); // none
+import(location.hash.slice(1)); // script-src
+import("./chunk.js"); // none
+new Worker(location.hash.slice(1)); // script-src
+new Worker("/worker.js"); // none
+unsafeHTML(x); // html
+const sinkProp = "innerHTML"; el[sinkProp] = x; // html
+trustedTypes.createPolicy("default", { createHTML: (v) => v }); // trust-bypass
+trustedTypes.createPolicy("clean", { createHTML: (v) => DOMPurify.sanitize(v) }); // none
+Component({ template: `<div [innerHTML]="html"></div>` }); // html

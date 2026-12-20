@@ -57,6 +57,17 @@ func newAstAnalyzerRepository(db *sqlx.DB) (*astAnalyzerRepository, error) {
 			extra TEXT -- JSON object, analyzer specific
 		);
 
+		-- When a host first showed a value. A build renames its files, so a match is new by its host, not by its file.
+		CREATE TABLE IF NOT EXISTS seen (
+			host TEXT NOT NULL,
+			analyzer TEXT NOT NULL,
+			value TEXT NOT NULL,
+			first_seen TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (host, analyzer, value)
+		) WITHOUT ROWID;
+		-- For a database made before the table: what it holds was seen before now.
+		INSERT OR IGNORE INTO seen (host, analyzer, value) SELECT DISTINCT host, analyzer, value FROM matches;
+
 		CREATE INDEX IF NOT EXISTS idx_matches_asset ON matches(asset_id, asset_type);
 		CREATE INDEX IF NOT EXISTS idx_matches_analyzer ON matches(analyzer, host);
 		CREATE INDEX IF NOT EXISTS idx_matches_file ON matches(file, line);
@@ -111,6 +122,12 @@ func (r *astAnalyzerRepository) saveAnalysis(ctx context.Context, asset asset, f
 	}
 	defer insert.Close()
 
+	see, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO seen (host, analyzer, value) VALUES (?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer see.Close()
+
 	for _, m := range matches {
 		tags := make([]string, 0, len(m.Tags))
 		for tag := range m.Tags {
@@ -127,6 +144,9 @@ func (r *astAnalyzerRepository) saveAnalysis(ctx context.Context, asset asset, f
 
 		_, err := insert.ExecContext(ctx, asset.ID, asset.AssetType, host, file, m.AnalyzerName, m.Value, m.Start.Line, m.Start.Column, string(tagsJSON), extra)
 		if err != nil {
+			return err
+		}
+		if _, err := see.ExecContext(ctx, host, m.AnalyzerName, m.Value); err != nil {
 			return err
 		}
 	}

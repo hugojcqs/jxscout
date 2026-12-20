@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -165,11 +166,13 @@ func TestPipeline(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
+		w.Header().Set("Content-Security-Policy", "script-src 'self' 'unsafe-inline'")
 		fmt.Fprint(w, `<!DOCTYPE html><html><head><script src="/static/app.js?v=1"></script>
 <script src="/load.php?load=a"></script><script src="/load.php?load=b"></script>
 <script src="/static/gone.js"></script><script src="/static/terse.js"></script>
 <script src="https://cdn.other.test/lib.js"></script></head>
-<body><script>fetch("/api/from-inline");</script>
+<body><a href="#" onclick="location.href = new URLSearchParams(location.search).get('next')">next</a>
+<script>fetch("/api/from-inline");</script>
 <script id="__NEXT_DATA__" type="application/json">{"buildId": "b1", "props": {"api": "/api/from-island"}}</script></body></html>`)
 	})
 	mux.HandleFunc("/static/app.js", func(w http.ResponseWriter, r *http.Request) {
@@ -221,6 +224,8 @@ func TestPipeline(t *testing.T) {
 			},
 		})
 	})
+	var asked atomic.Bool
+	mux.HandleFunc("/static/recorded.js", func(w http.ResponseWriter, r *http.Request) { asked.Store(true) })
 	target := httptest.NewServer(mux)
 	defer target.Close()
 
@@ -259,7 +264,8 @@ func TestPipeline(t *testing.T) {
 	if failures := overview["last_failures"].([]any); len(failures) > 0 {
 		t.Errorf("events failed: %v", failures)
 	}
-	for kind, want := range map[string]float64{"html": 1, "inline": 2, "source": 2} {
+	// Inline: the script, the page's state, its attributes' code and its policy.
+	for kind, want := range map[string]float64{"html": 1, "inline": 4, "source": 2} {
 		if got := overview["files"].(map[string]any)[kind]; got != want {
 			t.Errorf("want %v %s files, got %v", want, kind, got)
 		}
@@ -287,10 +293,37 @@ func TestPipeline(t *testing.T) {
 		"a sink fed by the URL":                {"analyzer": []string{"sink"}, "tag": "tainted", "value": "*innerHTML*"},
 		"a message handler with no check":      {"analyzer": []string{"message-listener"}, "tag": "origin-none"},
 		"a sink in a component's template":     {"analyzer": []string{"sink"}, "value": "*v-html*"},
+		"a sink in an attribute's handler":     {"analyzer": []string{"sink"}, "tag": "tainted", "value": "location.href*"},
+		"the page's policy and what it allows": {"analyzer": []string{"csp"}, "tag": "csp-unsafe-inline"},
 	} {
 		if answer := call(t, s, "matches", query); answer["count"] == float64(0) {
 			t.Errorf("%s was not found: %v; all matches: %v", name, answer, call(t, s, "matches", map[string]any{"analyzer": query["analyzer"]})["items"])
 		}
+	}
+
+	// A script an earlier tool recorded is analysed from its body, with no request for it.
+	since := time.Now().UTC().Format(time.DateTime)
+	time.Sleep(1100 * time.Millisecond)
+	recorded := call(t, s, "ingest", map[string]any{
+		"url":  target.URL + "/static/recorded.js",
+		"body": "function later(){return fetch(\"/api/from-bundle\")}\nfunction added(){return fetch(\"/api/from-body\")}\n",
+	})
+	if recorded["ok"] != true {
+		t.Fatalf("ingest of a body: %v", recorded)
+	}
+	added := map[string]any{}
+	for deadline := time.Now().Add(60 * time.Second); added["count"] != float64(1) && time.Now().Before(deadline); time.Sleep(500 * time.Millisecond) {
+		// What the host first showed after the first run: the new path, and not the one both builds have.
+		added = call(t, s, "matches", map[string]any{"analyzer": []string{"robust-paths"}, "value": "*/api/from-b*", "new_since": since, "unique": true})
+	}
+	if added["count"] != float64(1) || !strings.Contains(fmt.Sprint(added["items"]), "/api/from-body") {
+		t.Errorf("new_since must give the one new path, got %v", added)
+	}
+	if asked.Load() {
+		t.Error("a body handed in must not be asked for again")
+	}
+	if answer := call(t, s, "matches", map[string]any{"new_since": "yesterday"}); answer["ok"] != false {
+		t.Errorf("a new_since that is no date must be refused, got %v", answer)
 	}
 
 	// What was named and not saved is listed with the reason.
@@ -324,8 +357,9 @@ func TestPipeline(t *testing.T) {
 	}
 
 	hits := call(t, s, "search", map[string]any{"pattern": `/api/from-(bundle|source)`, "kind": []string{"js", "source"}})
-	if hits["count"] != float64(2) {
-		t.Errorf("want 2 search hits, got %v", hits)
+	// The bundle, the script handed in as a body, and the source the map gave back.
+	if hits["count"] != float64(3) {
+		t.Errorf("want 3 search hits, got %v", hits)
 	}
 
 	// The hostile source name wrote nothing outside the project.

@@ -113,7 +113,7 @@ const GLOBALS =
 export const bare = (name: string): string => name.replace(GLOBALS, "");
 
 /** The names a declaration or a parameter binds. */
-const names = (pattern: N, out: string[] = []): string[] => {
+export const names = (pattern: N, out: string[] = []): string[] => {
   switch (pattern?.type) {
     case "Identifier":
       out.push(pattern.name);
@@ -322,13 +322,15 @@ const PASS_THROUGH =
 /**
  * The string an expression builds, as far as the file says: literals,
  * templates, `+`, `concat`, `join`, and names that always hold one value.
- * What is not known becomes `hole(name)`.
+ * What is not known becomes `hole(name)`. `given` says what a name stands for
+ * when the file does not: what one call hands to a parameter.
  */
 export const resolve = (
   node: N,
   around: N[],
   hole: (name: string) => string = (name) => `{${name}}`,
-  depth = 0
+  depth = 0,
+  given?: (identifier: N, around: N[]) => { node: N; around: N[] } | undefined
 ): Resolved => {
   node = unwrap(node);
   const unknown = (name: string): Resolved => ({
@@ -341,7 +343,7 @@ export const resolve = (
     literal: parts.some((part) => part.literal) || (separator !== "" && parts.length > 1),
     resolved: parts.some((part) => part.resolved),
   });
-  const inner = (child: N, from = around) => resolve(child, from, hole, depth + 1);
+  const inner = (child: N, from = around) => resolve(child, from, hole, depth + 1, given);
 
   if (!node || depth > 8) {
     return unknown("");
@@ -369,6 +371,10 @@ export const resolve = (
       }
       break;
     case "Identifier": {
+      const handed = given?.(node, around);
+      if (handed) {
+        return resolve(handed.node, handed.around, hole, depth + 1);
+      }
       const constant = constantOf(node, around);
       if (constant && !isFunction(constant.value)) {
         const value = inner(constant.value, constant.around);
@@ -536,6 +542,80 @@ export const walkPath = (
       }
     },
   });
+};
+
+const stores = new WeakMap<object, Map<string, { value: N; path: N[] }[]>>();
+
+const classAround = (path: N[]): N | undefined =>
+  [...path].reverse().find((n) => n.type === "ClassBody");
+
+/**
+ * What the file writes to the property a member expression reads: `o.a = v`
+ * for the same `o`, `this.q = v` in the same class. Found once for the file.
+ */
+export const storedIn = (ast: N, member: N, path: N[]): { value: N; path: N[] }[] => {
+  const written = member.type === "MemberExpression" && !member.computed ? chain(member) : null;
+  const object = written && unwrap(member.object);
+  if (!object || (object.type !== "Identifier" && object.type !== "ThisExpression")) {
+    return [];
+  }
+  let all = stores.get(ast);
+  if (!all) {
+    all = new Map();
+    stores.set(ast, all);
+    walkPath(ast, [], (node, at) => {
+      const left = node.type === "AssignmentExpression" && node.operator === "=" && chain(unwrap(node.left));
+      if (left) {
+        all!.set(left, [...(all!.get(left) ?? []), { value: node.right, path: [...at] }]);
+      }
+    });
+  }
+  // shortcut: `this` is matched inside a class body only, since a minifier's this.a is on every object; follow prototypes when ES5 bundles matter.
+  const own = object.type === "ThisExpression" ? classAround(path) : lookup(object.name, path)?.binding;
+  const same =
+    object.type === "ThisExpression"
+      ? (at: N[]) => classAround(at) === own
+      : (at: N[]) => lookup(object.name, at)?.binding === own;
+  if (!own) {
+    return [];
+  }
+  return (all.get(written!) ?? []).filter((store) => same(store.path)).slice(0, 5);
+};
+
+// A method of this name is the built-in one far more often than the file's own.
+const BUILT_IN_METHOD =
+  /^(push|pop|shift|get|set|has|add|delete|then|catch|map|forEach|filter|find|reduce|some|every|call|apply|bind|on|off|emit|replace|test|match|slice|split|join|concat|includes|indexOf|send|open|close|write|append|remove|toString|assign|create|keys|values|entries|log|warn|error|next|resolve|reject|update|render|init|run|start|stop|load)$/;
+
+const callSites = new WeakMap<object, Map<N, { node: N; path: N[] }[]>>();
+
+/** Where the file calls a function it names, found once for the whole file. */
+export const callsOf = (ast: N, fn: N): { node: N; path: N[] }[] => {
+  let sites = callSites.get(ast);
+  if (!sites) {
+    sites = new Map();
+    callSites.set(ast, sites);
+    walkPath(ast, [], (node, path) => {
+      if (node.type !== "CallExpression") {
+        return;
+      }
+      const callee = unwrap(node.callee);
+      const byName =
+        callee.type === "Identifier" ||
+        (callee.type === "MemberExpression" &&
+          !BUILT_IN_METHOD.test(propertyName(callee) ?? ""));
+      const called = byName ? functionOf(ast, callee, path) : undefined;
+      if (!called) {
+        return;
+      }
+      const known = sites!.get(called);
+      if (known) {
+        known.push({ node, path: [...path] });
+      } else {
+        sites!.set(called, [{ node, path: [...path] }]);
+      }
+    });
+  }
+  return sites.get(fn) ?? [];
 };
 
 /** An identifier that reads a value: not a property's name, not a key. */

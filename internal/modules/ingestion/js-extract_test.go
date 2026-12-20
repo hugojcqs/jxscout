@@ -45,3 +45,52 @@ func TestExtractJS(t *testing.T) {
 		t.Errorf("inline scripts:\n got %q\nwant %q", got.inlineScripts, wantInline)
 	}
 }
+
+func TestExtractHandlersAndPolicy(t *testing.T) {
+	page := `<html><head>
+<meta http-equiv="content-security-policy" content="script-src 'self'">
+</head><body>
+<a href="javascript:void(0)">nothing</a>
+<a href="JavaScript:go(%22/admin%22)">admin</a>
+<img src="x.png" onerror="report(this.src) // gone">
+<button onclick="location.href = this.dataset.to">go</button>
+<button onclick="location.href = this.dataset.to">again</button>
+</body></html>`
+
+	got, err := extractJS(page, "https://shop.example.com/")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// One function each, once; a handler's own line comment does not swallow the closing brace.
+	want := "// The code in this page's attributes: event handlers and javascript: URLs.\n" +
+		"(function (event) { go(\"/admin\")\n}); // <a> href\n" +
+		"(function (event) { report(this.src) // gone\n}); // <img> onerror\n" +
+		"(function (event) { location.href = this.dataset.to\n}); // <button> onclick\n"
+	if len(got.inlineScripts) != 1 || got.inlineScripts[0] != want {
+		t.Errorf("handlers:\n got %q\nwant %q", got.inlineScripts, want)
+	}
+	if got.metaPolicy != "script-src 'self'" {
+		t.Errorf("meta policy: got %q", got.metaPolicy)
+	}
+
+	for _, c := range []struct {
+		header              string
+		reportOnly, fetched bool
+		meta, want          string
+	}{
+		{"default-src 'none'", false, true, "", `[{"content-security-policy":"default-src 'none'","from":"header"}]`},
+		{"x", true, true, "y", `[{"content-security-policy":"x","from":"report-only header"},{"content-security-policy":"y","from":"meta"}]`},
+		// Fetched without one: the page has none. Handed in as a body: nobody knows.
+		{"", false, true, "", `[{"content-security-policy":"","from":"none"}]`},
+		{"", false, false, "", ""},
+	} {
+		got := policyScript(c.header, c.reportOnly, c.fetched, c.meta)
+		if c.want != "" {
+			c.want = "// The page's Content-Security-Policy.\n(" + c.want + ")"
+		}
+		if got != c.want {
+			t.Errorf("policyScript(%q, %v, %v, %q):\n got %q\nwant %q", c.header, c.reportOnly, c.fetched, c.meta, got, c.want)
+		}
+	}
+}
