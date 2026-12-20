@@ -11,7 +11,7 @@ func TestCleanWindows(t *testing.T) {
 		in, want string
 	}{
 		{"app.js", "app.js"},
-		{"chunk(1).js", "chunk(1).js"},       // parens are legal on NTFS
+		{"chunk(1).js", "chunk(1).js"}, // parens are legal on NTFS
 		{"a?b*c|d.js", "abcd.js"},
 		{`a<b>c:d"e.js`, "abcde.js"},
 		{"(index).html", "(index).html"},

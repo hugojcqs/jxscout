@@ -1,12 +1,10 @@
 package chunkdiscoverer
 
 import (
-	"bufio"
 	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -40,13 +38,6 @@ func NewChunkDiscovererModule(concurrency int, chunkBruteForceLimit int) *chunkD
 func (m *chunkDiscovererModule) Initialize(sdk *jxscouttypes.ModuleSDK) error {
 	m.sdk = sdk
 
-	go func() {
-		err := m.subscribeAssetSavedEvent()
-		if err != nil {
-			m.sdk.Logger.Error("failed to subscribe to asset saved topic", "err", err)
-		}
-	}()
-
 	saveDir := filepath.Join(common.GetPrivateDirectoryRoot(), "extracted")
 
 	// Create the directory if it doesn't exist
@@ -62,7 +53,7 @@ func (m *chunkDiscovererModule) Initialize(sdk *jxscouttypes.ModuleSDK) error {
 
 	m.chunkDiscovererBinaryPath = binaryPath
 
-	return nil
+	return m.subscribeAssetSavedEvent()
 }
 
 var validChunkDiscovererContentTypes = map[common.ContentType]bool{
@@ -104,10 +95,7 @@ func (m *chunkDiscovererModule) subscribeAssetSavedEvent() error {
 }
 
 func (m *chunkDiscovererModule) handleAssetSavedEvent(ctx context.Context, asset assetservice.Asset) error {
-	if asset.IsInlineJS {
-		return nil
-	}
-
+	// Inline scripts are searched too: a page often inlines the webpack runtime, which holds the chunk map.
 	if isValid, ok := validChunkDiscovererContentTypes[asset.ContentType]; !ok || !isValid {
 		return nil
 	}
@@ -165,7 +153,7 @@ func (s *chunkDiscovererModule) discoverPossibleChunks(ctx context.Context, asse
 		newPath := strings.Join(newPathParts, "/")
 		newURL := &url.URL{
 			Scheme: parsedURL.Scheme,
-			Host:   parsedURL.Hostname(),
+			Host:   parsedURL.Host, // with the port: a bundle on :8443 loads its chunks there
 			Path:   newPath,
 		}
 		chunks = append(chunks, newURL.String())
@@ -200,12 +188,13 @@ func (s *chunkDiscovererModule) discoverPossibleChunks(ctx context.Context, asse
 				s.sdk.Logger.Error("failed to perform get request", "err", err)
 				return
 			}
-			if !found {
+			// A single-page app answers 200 with its index page for any path, so a guessed chunk id is not a chunk.
+			if !found || common.IsProbablyHTML([]byte(content)) {
 				s.sdk.Logger.Debug("asset not found", "asset_url", chunkURL)
 				return
 			}
 
-			asset := assetservice.Asset{
+			err = s.sdk.AssetService.SaveAsset(ctx, &assetservice.Asset{
 				URL:               chunkURL,
 				ContentType:       common.ContentTypeJS,
 				Content:           &content,
@@ -213,15 +202,10 @@ func (s *chunkDiscovererModule) discoverPossibleChunks(ctx context.Context, asse
 				RequestHeaders:    asset.RequestHeaders,
 				IsChunkDiscovered: common.ToPtr(true),
 				ChunkFromAssetID:  &asset.ID,
+			})
+			if err != nil {
+				s.sdk.Logger.Error("failed to save chunk", "err", err, "url", chunkURL)
 			}
-
-			if common.StrPtr(asset.GetParentURL()) != "" {
-				asset.Parent = &assetservice.Asset{
-					URL: *asset.GetParentURL(),
-				}
-			}
-
-			s.sdk.AssetService.AsyncSaveAsset(ctx, &asset)
 		}(chunk)
 	}
 
@@ -238,38 +222,11 @@ func (s *chunkDiscovererModule) execChunkDiscoverer(ctx context.Context, asset a
 	}
 	cmd := exec.CommandContext(ctx, "bun", "run", s.chunkDiscovererBinaryPath, asset.Path, fmt.Sprintf("%d", s.sdk.Options.ChunkDiscovererBruteForceLimit), googleLazyChunks)
 
-	stdout, err := cmd.StdoutPipe()
+	// Output keeps stderr for the error of a failed run; a warning on stderr alone loses no chunk.
+	out, err := cmd.Output()
 	if err != nil {
-		return nil, errutil.Wrap(err, "error creating stdout pipe")
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, errutil.Wrap(err, "error creating stderr pipe")
+		return nil, errutil.Wrap(common.ExecError(err), "error running chunk discoverer")
 	}
 
-	if err := cmd.Start(); err != nil {
-		return nil, errutil.Wrap(err, "error starting command")
-	}
-
-	var chunks []string
-	scanner := bufio.NewScanner(stdout)
-	for scanner.Scan() {
-		chunks = append(chunks, scanner.Text())
-	}
-
-	// Check for errors in stderr
-	stderrBytes, err := io.ReadAll(stderr)
-	if err != nil {
-		return nil, errutil.Wrap(err, "failed to read stderr")
-	}
-	if len(stderrBytes) > 0 {
-		return nil, fmt.Errorf("error executing chunk discoverer: %s", strings.TrimSpace(string(stderrBytes)))
-	}
-
-	// Wait for the command to finish
-	if err := cmd.Wait(); err != nil {
-		return nil, errutil.Wrap(err, "error running JavaScript script")
-	}
-
-	return chunks, nil
+	return strings.FieldsFunc(string(out), func(r rune) bool { return r == '\n' || r == '\r' }), nil
 }

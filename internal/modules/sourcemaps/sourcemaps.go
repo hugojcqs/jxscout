@@ -1,12 +1,10 @@
 package sourcemaps
 
 import (
-	"bufio"
 	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,13 +50,6 @@ func (m *sourceMapsModule) Initialize(sdk *jxscouttypes.ModuleSDK) error {
 		return errutil.Wrap(err, "failed to initialize database")
 	}
 
-	go func() {
-		err := m.subscribeAssetSavedEvent()
-		if err != nil {
-			m.sdk.Logger.Error("failed to subscribe to asset saved topic", "err", err)
-		}
-	}()
-
 	saveDir := filepath.Join(common.GetPrivateDirectoryRoot(), "extracted")
 
 	// Create the directory if it doesn't exist
@@ -79,7 +70,7 @@ func (m *sourceMapsModule) Initialize(sdk *jxscouttypes.ModuleSDK) error {
 
 	m.sourcemapsBinaryPath = binaryPath
 
-	return nil
+	return m.subscribeAssetSavedEvent()
 }
 
 var validsourceMapsContentTypes = map[common.ContentType]bool{
@@ -122,10 +113,6 @@ func (m *sourceMapsModule) subscribeAssetSavedEvent() error {
 }
 
 func (m *sourceMapsModule) handleAssetSavedEvent(ctx context.Context, asset assetservice.Asset) error {
-	if asset.IsInlineJS {
-		return nil
-	}
-
 	if isValid, ok := validsourceMapsContentTypes[asset.ContentType]; !ok || !isValid {
 		return nil
 	}
@@ -170,11 +157,6 @@ func (s *sourceMapsModule) sourceMapDiscover(ctx context.Context, asset assetser
 		return dbeventbus.NewRetriableError(errutil.Wrap(err, "failed to save source map"))
 	}
 
-	// assetPath, err := s.sdk.FileService.URLToPath(asset.URL)
-	// if err != nil {
-	// 	return errutil.Wrap(err, "failed to convert asset url to path")
-	// }
-
 	reverseSourceMapsDir := []string{
 		common.GetWorkingDirectory(s.sdk.Options.ProjectName),
 		SourceMapsFolder,
@@ -183,19 +165,12 @@ func (s *sourceMapsModule) sourceMapDiscover(ctx context.Context, asset assetser
 		dbSourceMap.Hash[:8], // Use first 8 chars of bundle hash for isolation
 	}
 
-	// reverseSourceMapsDir = append(reverseSourceMapsDir, assetPath...)
-
 	reversedSourceMapsDir := filepath.Join(reverseSourceMapsDir...)
 
 	sourcemaps, err := s.execSourcemapsReverse(filePath, reversedSourceMapsDir)
 	if err != nil {
 		return errutil.Wrap(err, "failed to execute sourcemaps reverse")
 	}
-
-	// tx, err := s.sdk.Database.BeginTxx(ctx, nil)
-	// if err != nil {
-	// 	return errutil.Wrap(err, "failed to begin transaction")
-	// }
 
 	for _, sourcemap := range sourcemaps {
 		reversedSourceMap := &ReversedSourcemap{
@@ -216,50 +191,26 @@ func (s *sourceMapsModule) sourceMapDiscover(ctx context.Context, asset assetser
 		}
 	}
 
-	// err = tx.Commit()
-	// if err != nil {
-	// 	return errutil.Wrap(err, "failed to commit transaction")
-	// }
 	return nil
 }
 
 func (s *sourceMapsModule) execSourcemapsReverse(sourcemapPath string, sourcemapOutputDir string) ([]string, error) {
 	// Prepare the command to run the JavaScript script with Bun
-	cmd := exec.Command("bun", "run", s.sourcemapsBinaryPath, sourcemapPath, sourcemapOutputDir)
+	cmd := exec.CommandContext(s.sdk.Ctx, "bun", "run", s.sourcemapsBinaryPath, sourcemapPath, sourcemapOutputDir)
 
 	s.sdk.Logger.Debug("executing sourcemaps reverse", "command", cmd.String())
 
-	stdout, err := cmd.StdoutPipe()
+	out, err := cmd.Output()
 	if err != nil {
-		return nil, errutil.Wrap(err, "error creating stdout pipe")
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, errutil.Wrap(err, "error creating stderr pipe")
+		return nil, errutil.Wrap(common.ExecError(err), "error running sourcemaps reverse")
 	}
 
-	if err := cmd.Start(); err != nil {
-		return nil, errutil.Wrap(err, "error starting command")
-	}
-
+	// The script names what it wrote; a name outside the directory it was given is never recorded.
 	var sourcemaps []string
-	scanner := bufio.NewScanner(stdout)
-	for scanner.Scan() {
-		sourcemaps = append(sourcemaps, scanner.Text())
-	}
-
-	// Check for errors in stderr
-	stderrBytes, err := io.ReadAll(stderr)
-	if err != nil {
-		return nil, errutil.Wrap(err, "failed to read stderr")
-	}
-	if len(stderrBytes) > 0 {
-		return nil, fmt.Errorf("error executing sourcemaps reverse: %s", strings.TrimSpace(string(stderrBytes)))
-	}
-
-	// Wait for the command to finish
-	if err := cmd.Wait(); err != nil {
-		return nil, errutil.Wrap(err, "error running JavaScript script")
+	for _, p := range strings.FieldsFunc(string(out), func(r rune) bool { return r == '\n' || r == '\r' }) {
+		if common.Within(sourcemapOutputDir, p) {
+			sourcemaps = append(sourcemaps, p)
+		}
 	}
 
 	return sourcemaps, nil

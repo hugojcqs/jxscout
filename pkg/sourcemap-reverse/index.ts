@@ -18,7 +18,12 @@ const writeSources = (
     .replace(/^(\.\.[/\\])+/, "")
     .replace(/[|\&#,+()?$~%'":*?<>{}]/g, "")
     .replace(" ", ".");
-  const outputFilepath = path.normalize(path.join(outdir, filename));
+  // A source name is the target's: the cleaning above still lets "a/.:./.:./x" climb, so the result is checked.
+  const root = path.resolve(outdir);
+  const outputFilepath = path.resolve(root, filename);
+  if (!outputFilepath.startsWith(root + path.sep)) {
+    throw new Error(`source escapes the output directory: ${filename}`);
+  }
 
   fs.ensureDirSync(path.dirname(outputFilepath));
 

@@ -1,0 +1,257 @@
+package mcp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/herraristotle/jxscout/pkg/jxscout"
+	jxscouttypes "github.com/herraristotle/jxscout/pkg/types"
+)
+
+// start gives a server on a project of its own, under a home of its own.
+func start(t *testing.T, scope ...string) *Server {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	sdk, err := jxscout.Start(ctx, jxscouttypes.Options{
+		ProjectName: "test", ScopePatterns: scope, Concurrency: 2, ChunkDiscovererBruteForceLimit: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		sdk.Database.Close()
+	})
+	return NewServer(sdk)
+}
+
+// call runs one tool and gives its answer as the client reads it.
+func call(t *testing.T, s *Server, name string, arguments any) map[string]any {
+	t.Helper()
+	raw, _ := json.Marshal(map[string]any{"name": name, "arguments": arguments})
+	result, rpcErr := s.handle(context.Background(), request{ID: json.RawMessage("1"), Method: "tools/call", Params: raw})
+	if rpcErr != nil {
+		t.Fatalf("%s: %v", name, rpcErr)
+	}
+	text, _ := json.Marshal(result.(map[string]any)["structuredContent"])
+	var answer map[string]any
+	if err := json.Unmarshal(text, &answer); err != nil {
+		t.Fatal(err)
+	}
+	return answer
+}
+
+func TestBothProtocolGenerations(t *testing.T) {
+	s := start(t, "app.example.com")
+
+	in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"1999-01-01"}}}
+`)
+	var out bytes.Buffer
+	if err := s.Run(context.Background(), in, &out); err != nil {
+		t.Fatal(err)
+	}
+
+	answers := map[float64]map[string]any{}
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		var r map[string]any
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatalf("%v: %s", err, line)
+		}
+		answers[r["id"].(float64)] = r
+	}
+
+	// The notification has no answer: three requests, three lines.
+	if len(answers) != 3 {
+		t.Fatalf("want 3 answers, got %d: %s", len(answers), out.String())
+	}
+	if v := answers[1]["result"].(map[string]any)["protocolVersion"]; v != "2025-06-18" {
+		t.Errorf("initialize must answer the client's revision, got %v", v)
+	}
+	if v := answers[2]["result"].(map[string]any)["supportedVersions"].([]any)[0]; v != statelessVersion {
+		t.Errorf("server/discover must name %s first, got %v", statelessVersion, v)
+	}
+	if code := answers[3]["error"].(map[string]any)["code"]; code != float64(-32022) {
+		t.Errorf("an unknown revision must be refused with -32022, got %v", code)
+	}
+}
+
+func TestIngestRefusesOutOfScope(t *testing.T) {
+	requests := 0
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests++ }))
+	defer target.Close()
+
+	s := start(t, "app.example.com")
+
+	for _, url := range []string{target.URL + "/", "file:///etc/passwd", "https://evil.test/app.example.com"} {
+		answer := call(t, s, "ingest", map[string]any{"url": url})
+		if answer["ok"] != false || answer["error"] != "out_of_scope" {
+			t.Errorf("%s: want out_of_scope, got %v", url, answer)
+		}
+	}
+	if requests != 0 {
+		t.Errorf("an out-of-scope URL was requested %d times", requests)
+	}
+}
+
+func TestArgumentsAreChecked(t *testing.T) {
+	s := start(t, "app.example.com")
+
+	for name, arguments := range map[string]map[string]any{
+		"a misspelt filter":    {"hosts": []string{"app.example.com"}},
+		"a limit over the max": {"limit": 100000},
+		"a negative offset":    {"offset": -1},
+	} {
+		if answer := call(t, s, "matches", arguments); answer["error"] != "bad_arguments" {
+			t.Errorf("%s: want bad_arguments, got %v", name, answer)
+		}
+	}
+}
+
+func TestReadStaysInsideTheProject(t *testing.T) {
+	s := start(t, "app.example.com")
+
+	outside := filepath.Join(os.Getenv("HOME"), "secret.txt")
+	os.WriteFile(outside, []byte("secret"), 0600)
+	inside := filepath.Join(s.workingDirectory(), "original", "app.example.com", "a.js")
+	os.MkdirAll(filepath.Dir(inside), 0755)
+	os.WriteFile(inside, []byte("one\ntwo\nthree\n"), 0600)
+
+	for _, file := range []string{"../secret.txt", "../../secret.txt", "original/../../secret.txt", outside} {
+		if answer := call(t, s, "read", map[string]any{"file": file}); answer["ok"] != false {
+			t.Errorf("%s was read: %v", file, answer)
+		}
+	}
+
+	answer := call(t, s, "read", map[string]any{"file": "original/app.example.com/a.js", "offset": 1, "limit": 1})
+	if text := answer["item"].(map[string]any)["text"]; text != "2: two\n" {
+		t.Errorf("want line 2 alone, got %q", text)
+	}
+	if next := answer["truncated"].(map[string]any)["next_offset"]; next != float64(2) {
+		t.Errorf("want next_offset 2, got %v", next)
+	}
+}
+
+// TestPipeline runs the whole of it on a small site: a page, a script it
+// loads with a query string, a source map with a hostile source name, and an
+// inline script. It needs bun and prettier, as jxscout itself does.
+func TestPipeline(t *testing.T) {
+	for _, tool := range []string{"bun", "prettier"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is not on PATH", tool)
+		}
+	}
+
+	var cookies []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, `<!DOCTYPE html><html><head><script src="/static/app.js?v=1"></script>
+<script src="https://cdn.other.test/lib.js"></script></head>
+<body><script>fetch("/api/from-inline");</script></body></html>`)
+	})
+	mux.HandleFunc("/static/app.js", func(w http.ResponseWriter, r *http.Request) {
+		cookies = append(cookies, r.Header.Get("Cookie"))
+		w.Header().Set("Content-Type", "application/javascript")
+		fmt.Fprint(w, "function load(){return fetch(\"/api/from-bundle\")}\n//# sourceMappingURL=app.js.map\n")
+	})
+	mux.HandleFunc("/static/app.js.map", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{
+			"version": 3, "names": []string{}, "mappings": "AAAA",
+			"sources":        []string{"src/api.ts", "a/.:./.:./.:./.:./.:./.:./ESCAPED.txt"},
+			"sourcesContent": []string{"export const users = \"/api/from-source\";\n", "escaped"},
+		})
+	})
+	target := httptest.NewServer(mux)
+	defer target.Close()
+
+	s := start(t, "127.0.0.1")
+
+	answer := call(t, s, "ingest", map[string]any{"url": target.URL + "/", "headers": map[string]string{"Cookie": "session=1"}})
+	if answer["ok"] != true {
+		t.Fatalf("ingest: %v", answer)
+	}
+	item := answer["item"].(map[string]any)
+	if scripts := fmt.Sprint(item["scripts"]); !strings.Contains(scripts, "/static/app.js?v=1") {
+		t.Errorf("the script must be queued with its query string, got %s", scripts)
+	}
+	if out := fmt.Sprint(item["out_of_scope"]); !strings.Contains(out, "cdn.other.test") {
+		t.Errorf("the script on another host must be reported, got %s", out)
+	}
+
+	// Done when files exist and no step has an event waiting.
+	var overview map[string]any
+	deadline := time.Now().Add(90 * time.Second)
+	for {
+		overview = call(t, s, "overview", nil)["item"].(map[string]any)
+		waiting := 0
+		for _, step := range overview["work"].([]any) {
+			waiting += int(step.(map[string]any)["waiting"].(float64))
+		}
+		if waiting == 0 && overview["files"].(map[string]any)["source"] != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the pipeline did not finish: %v", overview)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+
+	if failures := overview["last_failures"].([]any); len(failures) > 0 {
+		t.Errorf("events failed: %v", failures)
+	}
+	for kind, want := range map[string]float64{"html": 1, "js": 1, "inline": 1, "source": 1} {
+		if got := overview["files"].(map[string]any)[kind]; got != want {
+			t.Errorf("want %v %s files, got %v", want, kind, got)
+		}
+	}
+	if len(cookies) == 0 || cookies[0] != "session=1" {
+		t.Errorf("the script must be asked for with the page's session, got %q", cookies)
+	}
+
+	// One path from each of the three places a path can come from. A value is the source text, quotes included.
+	paths := call(t, s, "matches", map[string]any{"value": "*/api/from-*", "unique": true})
+	found := fmt.Sprint(paths["items"])
+	for _, want := range []string{"/api/from-bundle", "/api/from-inline", "/api/from-source"} {
+		if !strings.Contains(found, want) {
+			t.Errorf("%s is missing from the matches: %s", want, found)
+		}
+	}
+
+	// A match names a file and a line that read gives back.
+	match := call(t, s, "matches", map[string]any{"value": "*/api/from-source*"})["items"].([]any)[0].(map[string]any)
+	read := call(t, s, "read", map[string]any{"file": match["file"], "offset": match["line"].(float64) - 1, "limit": 1})
+	if text := fmt.Sprint(read["item"].(map[string]any)["text"]); !strings.Contains(text, "/api/from-source") {
+		t.Errorf("%s line %v does not hold the match: %q", match["file"], match["line"], text)
+	}
+
+	hits := call(t, s, "search", map[string]any{"pattern": `from-(bundle|source)`, "kind": []string{"js", "source"}})
+	if hits["count"] != float64(2) {
+		t.Errorf("want 2 search hits, got %v", hits)
+	}
+
+	// The hostile source name wrote nothing outside the project.
+	filepath.WalkDir(os.Getenv("HOME"), func(path string, d os.DirEntry, err error) error {
+		if err == nil && d.Name() == "ESCAPED.txt" && !strings.HasPrefix(path, s.workingDirectory()+string(filepath.Separator)+"sourcemaps") {
+			t.Errorf("a source escaped to %s", path)
+		}
+		return nil
+	})
+}

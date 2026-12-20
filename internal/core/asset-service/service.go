@@ -12,7 +12,6 @@ import (
 	"github.com/herraristotle/jxscout/internal/core/common"
 	"github.com/herraristotle/jxscout/internal/core/dbeventbus"
 	"github.com/herraristotle/jxscout/internal/core/errutil"
-	concurrentqueue "github.com/herraristotle/jxscout/pkg/concurrent-queue"
 	"github.com/herraristotle/jxscout/pkg/constants"
 )
 
@@ -21,13 +20,11 @@ const (
 )
 
 type AssetService interface {
-	AsyncSaveAsset(ctx context.Context, asset *Asset)
-	UpdateWorkingDirectory(path string)
+	// SaveAsset writes the asset and publishes TopicAssetSaved before it
+	// returns, so the work that follows is in the database to be counted.
+	SaveAsset(ctx context.Context, asset *Asset) error
 	GetAssetByURL(ctx context.Context, url string) (Asset, bool, error)
 	GetAssetByID(ctx context.Context, id int64) (Asset, error)
-	GetAssets(ctx context.Context, params GetAssetsParams) ([]Asset, int, error)
-	GetAssetsThatLoad(ctx context.Context, url string, params GetAssetsParams) ([]Asset, int, error)
-	GetAssetsLoadedBy(ctx context.Context, url string, params GetAssetsParams) ([]Asset, int, error)
 }
 
 type Asset struct {
@@ -49,16 +46,6 @@ type Asset struct {
 	IsChunkDiscovered *bool `json:"is_chunk_discovered"`
 	// ChunkFromAssetID is the id of the asset that this asset was discovered from, nil if it doesn't exist
 	ChunkFromAssetID *int64 `json:"chunk_from_asset_id"`
-	// IsBeautified is true if the asset has been beautified
-	IsBeautified bool `json:"is_beautified"`
-	// IsOptimized is true if the asset has been optimized
-	IsOptimized bool `json:"is_optimized"`
-	// OptimizedFrom is the id of the asset this was optimized from
-	OptimizedFrom *int64 `json:"optimized_from"`
-	// IsUnpacked is true if the asset was unpacked from a packed file
-	IsUnpacked bool `json:"is_unpacked"`
-	// UnpackedFrom is the id of the asset this was unpacked from
-	UnpackedFrom *int64 `json:"unpacked_from"`
 	// Parent is the asset that loaded the current asset, nil if it doesn't exist. (e.g. html page loading a js script)
 	Parent *Asset `json:"parent"`
 
@@ -66,40 +53,26 @@ type Asset struct {
 
 	// Path is the path where this asset was stored
 	Path string `json:"path"`
-
-	// POPULATED WHEN GETTING FROM THE DATABASE
-	Children []Asset `json:"children"`
-}
-
-func (a Asset) GetParentURL() *string {
-	if a.Parent == nil {
-		return nil
-	}
-
-	return &a.Parent.URL
 }
 
 type assetService struct {
-	db             *sqlx.DB
-	eventBus       *dbeventbus.EventBus
-	assetSaveQueue concurrentqueue.Queue[*Asset]
-	log            *slog.Logger
-	fileService    FileService
-	projectName    string
-	htmlCacheTTL   time.Duration
-	jsCacheTTL     time.Duration
+	db           *sqlx.DB
+	eventBus     *dbeventbus.EventBus
+	log          *slog.Logger
+	fileService  FileService
+	projectName  string
+	htmlCacheTTL time.Duration
+	jsCacheTTL   time.Duration
 }
 
 type AssetServiceConfig struct {
-	EventBus         *dbeventbus.EventBus
-	SaveConcurrency  int
-	FetchConcurrency int
-	Logger           *slog.Logger
-	FileService      FileService
-	Database         *sqlx.DB
-	ProjectName      string
-	HTMLCacheTTL     time.Duration
-	JSAssetCacheTTL  time.Duration
+	EventBus        *dbeventbus.EventBus
+	Logger          *slog.Logger
+	FileService     FileService
+	Database        *sqlx.DB
+	ProjectName     string
+	HTMLCacheTTL    time.Duration
+	JSAssetCacheTTL time.Duration
 }
 
 func NewAssetService(cfg AssetServiceConfig) (AssetService, error) {
@@ -108,33 +81,18 @@ func NewAssetService(cfg AssetServiceConfig) (AssetService, error) {
 		return nil, errutil.Wrap(err, "failed to initialize repo")
 	}
 
-	s := &assetService{
-		db:             cfg.Database,
-		eventBus:       cfg.EventBus,
-		assetSaveQueue: concurrentqueue.NewQueue[*Asset](cfg.SaveConcurrency),
-		log:            cfg.Logger,
-		fileService:    cfg.FileService,
-		projectName:    cfg.ProjectName,
-		htmlCacheTTL:   cfg.HTMLCacheTTL,
-		jsCacheTTL:     cfg.JSAssetCacheTTL,
-	}
-
-	s.initializeQueueHandlers()
-
-	return s, nil
+	return &assetService{
+		db:           cfg.Database,
+		eventBus:     cfg.EventBus,
+		log:          cfg.Logger,
+		fileService:  cfg.FileService,
+		projectName:  cfg.ProjectName,
+		htmlCacheTTL: cfg.HTMLCacheTTL,
+		jsCacheTTL:   cfg.JSAssetCacheTTL,
+	}, nil
 }
 
-func (s *assetService) initializeQueueHandlers() {
-	s.assetSaveQueue.StartConsumers(func(ctx context.Context, asset *Asset) {
-		err := s.handleSaveAssetRequest(ctx, asset)
-		if err != nil {
-			s.log.ErrorContext(ctx, "failed to save asset", "err", err)
-			return
-		}
-	})
-}
-
-func (s *assetService) handleSaveAssetRequest(ctx context.Context, asset *Asset) error {
+func (s *assetService) SaveAsset(ctx context.Context, asset *Asset) error {
 	s.log.DebugContext(ctx, "processing request to save asset", "asset_url", asset.URL)
 
 	dbAsset, exists, err := GetAssetByURLAndProjectName(ctx, s.db, asset.URL, s.projectName)
@@ -153,20 +111,6 @@ func (s *assetService) handleSaveAssetRequest(ctx context.Context, asset *Asset)
 			if err != nil {
 				return errutil.Wrap(err, "failed to save asset relationship")
 			}
-		}
-
-		if asset.ContentType == common.ContentTypeJS && asset.Content != nil && dbAsset.ContentHash != common.Hash(*asset.Content) {
-			overrideExists, err := OverrideExists(ctx, s.db, dbAsset.ID)
-			if err != nil {
-				return errutil.Wrap(err, "failed to check if override exists")
-			}
-
-			if overrideExists {
-				s.log.DebugContext(ctx, "override exists, skipping updating JS file content", "asset_url", asset.URL)
-				return nil
-			}
-
-			s.log.DebugContext(ctx, "asset content has changed, updating", "asset_url", asset.URL)
 		}
 
 		if asset.Content != nil && dbAsset.ContentHash == common.Hash(*asset.Content) && dbAsset.Project == s.projectName {
@@ -264,12 +208,6 @@ func (s *assetService) handleSaveAssetRequest(ctx context.Context, asset *Asset)
 		}
 	}
 
-	// tx, err := s.db.BeginTxx(ctx, nil)
-	// if err != nil {
-	// 	return errutil.Wrap(err, "failed to begin transaction")
-	// }
-	// defer tx.Rollback()
-
 	assetID, err := SaveAsset(ctx, s.db, repoAsset)
 	if err != nil {
 		return errutil.Wrap(err, "failed to save asset to db")
@@ -290,17 +228,7 @@ func (s *assetService) handleSaveAssetRequest(ctx context.Context, asset *Asset)
 
 	s.log.InfoContext(ctx, "saved file successfully", "path", path, "asset_url", asset.URL)
 
-	// return tx.Commit()
 	return nil
-}
-
-// this method is asynchronous so no error will be returned
-func (s *assetService) AsyncSaveAsset(ctx context.Context, asset *Asset) {
-	s.assetSaveQueue.Produce(ctx, asset)
-}
-
-func (s *assetService) UpdateWorkingDirectory(path string) {
-	s.fileService.UpdateWorkingDirectory(path)
 }
 
 func (s *assetService) mapRepoAssetToAsset(repoAsset DBAsset) Asset {
@@ -314,7 +242,7 @@ func (s *assetService) mapRepoAssetToAsset(repoAsset DBAsset) Asset {
 		requestHeaders = make(map[string]string)
 	}
 
-	asset := Asset{
+	return Asset{
 		ID:             repoAsset.ID,
 		URL:            repoAsset.URL,
 		ContentType:    repoAsset.ContentType,
@@ -322,15 +250,6 @@ func (s *assetService) mapRepoAssetToAsset(repoAsset DBAsset) Asset {
 		Path:           repoAsset.FileSystemPath,
 		RequestHeaders: requestHeaders,
 	}
-
-	children := []Asset{}
-	for _, child := range repoAsset.Children {
-		children = append(children, s.mapRepoAssetToAsset(child))
-	}
-
-	asset.Children = children
-
-	return asset
 }
 
 func (s *assetService) GetAssetByURL(ctx context.Context, url string) (Asset, bool, error) {
@@ -346,52 +265,6 @@ func (s *assetService) GetAssetByURL(ctx context.Context, url string) (Asset, bo
 	}
 
 	return s.mapRepoAssetToAsset(repoAsset), true, nil
-}
-
-func (s *assetService) GetAssets(ctx context.Context, params GetAssetsParams) ([]Asset, int, error) {
-	repoAssets, total, err := GetAssets(ctx, s.db, params)
-	if err != nil {
-		return nil, 0, errutil.Wrap(err, "failed to get assets from repo")
-	}
-
-	assets := []Asset{}
-	for _, repoAsset := range repoAssets {
-		assets = append(assets, s.mapRepoAssetToAsset(repoAsset))
-	}
-
-	return assets, total, nil
-}
-
-func (s *assetService) GetAssetsThatLoad(ctx context.Context, url string, params GetAssetsParams) ([]Asset, int, error) {
-	cleanURL := common.NormalizeURL(url)
-
-	repoAssets, total, err := GetAssetsThatLoad(ctx, s.db, cleanURL, s.projectName, params)
-	if err != nil {
-		return nil, 0, errutil.Wrap(err, "failed to get assets that load from repo")
-	}
-
-	assets := []Asset{}
-	for _, repoAsset := range repoAssets {
-		assets = append(assets, s.mapRepoAssetToAsset(repoAsset))
-	}
-
-	return assets, total, nil
-}
-
-func (s *assetService) GetAssetsLoadedBy(ctx context.Context, url string, params GetAssetsParams) ([]Asset, int, error) {
-	cleanURL := common.NormalizeURL(url)
-
-	repoAssets, total, err := GetAssetsLoadedBy(ctx, s.db, cleanURL, s.projectName, params)
-	if err != nil {
-		return nil, 0, errutil.Wrap(err, "failed to get assets loaded by from repo")
-	}
-
-	assets := []Asset{}
-	for _, repoAsset := range repoAssets {
-		assets = append(assets, s.mapRepoAssetToAsset(repoAsset))
-	}
-
-	return assets, total, nil
 }
 
 func (s *assetService) GetAssetByID(ctx context.Context, id int64) (Asset, error) {

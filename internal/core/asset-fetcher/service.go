@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -57,14 +58,24 @@ type AssetFetcher interface {
 	Get(ctx context.Context, url string, headers map[string]string) (string, bool, error)
 }
 
+// ErrOutOfScope is what a fetch of a URL outside the scope returns, before anything is sent.
+var ErrOutOfScope = errors.New("url is out of scope")
+
+// maxBody bounds one response: the target chooses its size, and it is read whole into memory.
+const maxBody = 64 << 20
+
 type assetFetcherImpl struct {
 	client      *http.Client
 	rateLimiter ratelimit.Limiter
+	inScope     func(url string) bool
 }
 
 type AssetFetcherOptions struct {
 	RateLimitingMaxRequestsPerMinute int
 	RateLimitingMaxRequestsPerSecond int
+	// InScope judges every URL before it is requested, a redirect's included:
+	// the fetcher is the only thing here that sends traffic.
+	InScope func(url string) bool
 }
 
 func NewAssetFetcher(options AssetFetcherOptions) *assetFetcherImpl {
@@ -77,7 +88,20 @@ func NewAssetFetcher(options AssetFetcherOptions) *assetFetcherImpl {
 	}
 
 	c := &http.Client{
+		// Without it one silent server holds a worker for ever.
+		Timeout: 60 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if !options.InScope(req.URL.String()) {
+				return ErrOutOfScope
+			}
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			return nil
+		},
 		Transport: &http.Transport{
+			// HTTP_PROXY, HTTPS_PROXY and NO_PROXY, so the fetches can be sent through a scope-enforcing proxy.
+			Proxy:               http.ProxyFromEnvironment,
 			TLSHandshakeTimeout: 30 * time.Second,
 			DisableKeepAlives:   false,
 			DialContext:         dialer.DialContext,
@@ -115,6 +139,7 @@ func NewAssetFetcher(options AssetFetcherOptions) *assetFetcherImpl {
 	return &assetFetcherImpl{
 		client:      c,
 		rateLimiter: rateLimiter,
+		inScope:     options.InScope,
 	}
 }
 
@@ -126,6 +151,10 @@ func (s *assetFetcherImpl) RateLimitedGet(ctx context.Context, url string, heade
 
 // Get is a regular HTTP get but handles GZIP and adds headers to avoid being detected as bot.
 func (s *assetFetcherImpl) Get(ctx context.Context, url string, headers map[string]string) (string, bool, error) {
+	if !s.inScope(url) {
+		return "", false, ErrOutOfScope
+	}
+
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return "", false, errutil.Wrap(err, "failed to create request")
@@ -150,10 +179,12 @@ func (s *assetFetcherImpl) Get(ctx context.Context, url string, headers map[stri
 	}
 	defer resp.Body.Close()
 
-	// Read the entire response body
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
 		return "", false, errutil.Wrap(err, "error reading response body")
+	}
+	if len(body) > maxBody {
+		return "", false, fmt.Errorf("response is larger than %d MB", maxBody>>20)
 	}
 
 	// Check if the response is gzipped
@@ -173,9 +204,12 @@ func (s *assetFetcherImpl) Get(ctx context.Context, url string, headers map[stri
 		}
 		defer reader.Close()
 
-		decompressed, err := io.ReadAll(reader)
+		decompressed, err := io.ReadAll(io.LimitReader(reader, maxBody+1))
 		if err != nil {
 			return "", false, errutil.Wrap(err, "error decompressing response body")
+		}
+		if len(decompressed) > maxBody {
+			return "", false, fmt.Errorf("response is larger than %d MB once decompressed", maxBody>>20)
 		}
 		body = decompressed
 	}

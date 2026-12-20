@@ -2,484 +2,92 @@ package jxscout
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"log/slog"
-	"net/http"
 	"os"
-	"os/signal"
-	"path/filepath"
-	"strings"
-	"sync"
-	"syscall"
-	"time"
 
-	"github.com/herraristotle/jxscout/internal/core/agentskills"
 	assetfetcher "github.com/herraristotle/jxscout/internal/core/asset-fetcher"
 	assetservice "github.com/herraristotle/jxscout/internal/core/asset-service"
 	"github.com/herraristotle/jxscout/internal/core/common"
 	"github.com/herraristotle/jxscout/internal/core/database"
 	dbeventbus "github.com/herraristotle/jxscout/internal/core/dbeventbus"
 	"github.com/herraristotle/jxscout/internal/core/errutil"
-	"github.com/herraristotle/jxscout/internal/core/eventbus"
-	"github.com/herraristotle/jxscout/internal/core/websocket"
-	"github.com/herraristotle/jxscout/internal/modules/assetgraph"
 	astanalyzer "github.com/herraristotle/jxscout/internal/modules/ast-analyzer"
 	"github.com/herraristotle/jxscout/internal/modules/beautifier"
-	"github.com/herraristotle/jxscout/internal/modules/bookmarks"
 	chunkdiscoverer "github.com/herraristotle/jxscout/internal/modules/chunk-discoverer"
-	"github.com/herraristotle/jxscout/internal/modules/comparer"
-	customanalyzers "github.com/herraristotle/jxscout/internal/modules/custom-analyzers"
-	"github.com/herraristotle/jxscout/internal/modules/differ"
-	findingsmodule "github.com/herraristotle/jxscout/internal/modules/findings"
-	gitcommiter "github.com/herraristotle/jxscout/internal/modules/git-committer"
-	hooksmodule "github.com/herraristotle/jxscout/internal/modules/hooks"
-	htmlingestion "github.com/herraristotle/jxscout/internal/modules/html-ingestion"
 	"github.com/herraristotle/jxscout/internal/modules/ingestion"
-	jsingestion "github.com/herraristotle/jxscout/internal/modules/js-ingestion"
-	monitoringmodule "github.com/herraristotle/jxscout/internal/modules/monitoring"
-	"github.com/herraristotle/jxscout/internal/modules/observability"
-	"github.com/herraristotle/jxscout/internal/modules/optimizer"
-	"github.com/herraristotle/jxscout/internal/modules/overrides"
-	"github.com/herraristotle/jxscout/internal/modules/reporter"
-	"github.com/herraristotle/jxscout/internal/modules/screenshot"
 	"github.com/herraristotle/jxscout/internal/modules/sourcemaps"
-	"github.com/herraristotle/jxscout/internal/modules/unpacker"
-	"github.com/herraristotle/jxscout/internal/settings"
+	"github.com/herraristotle/jxscout/pkg/constants"
 	jxscouttypes "github.com/herraristotle/jxscout/pkg/types"
-	"github.com/jmoiron/sqlx"
-
-	"github.com/go-chi/chi"
-	"github.com/go-chi/chi/middleware"
 )
 
-type jxscout struct {
-	ctx             context.Context
-	cancel          context.CancelFunc
-	logBuffer       *logBuffer
-	log             *slog.Logger
-	dbEventBus      jxscouttypes.DBEventBus
-	eventBus        jxscouttypes.EventBus
-	options         jxscouttypes.Options
-	assetService    jxscouttypes.AssetService
-	assetFetcher    jxscouttypes.AssetFetcher
-	httpServer      jxscouttypes.HTTPServer
-	websocketServer *websocket.WebsocketServer
-	scopeChecker    jxscouttypes.Scope
-	fileService     jxscouttypes.FileService
-	db              *sqlx.DB
-	overridesModule overrides.OverridesModule
-
-	modules      []jxscouttypes.Module
-	modulesMutex sync.Mutex
-	modulesSDK   *jxscouttypes.ModuleSDK
-
-	started bool
-	server  *http.Server
-}
-
-func CheckAndMigrateOldVersion() error {
-	privateDirRoot := common.GetPrivateDirectoryRoot()
-	workingDirRoot := filepath.Join(common.GetHome(), "jxscout")
-	currentProjectPath := filepath.Join(privateDirRoot, "current_project")
-
-	// Check if .jxscout exists but current_project doesn't
-	info, err := os.Stat(privateDirRoot)
-	if err == nil && info.IsDir() {
-		// .jxscout exists and is a directory
-		_, err = os.Stat(currentProjectPath)
-		if os.IsNotExist(err) {
-			// current_project doesn't exist, this is an old version
-			fmt.Println("This version of jxscout contains a breaking change in how projects are managed.")
-			fmt.Println("Projects will now have their own database and configuration.")
-			fmt.Println("Your existing data will be backed up to:")
-			fmt.Printf("- %s\n", privateDirRoot+"bak")
-			fmt.Printf("- %s\n", workingDirRoot+"bak")
-			fmt.Println("\nDo you want to proceed with the migration? (y/n)")
-
-			var response string
-			if _, err := fmt.Scanln(&response); err != nil {
-				return fmt.Errorf("migration requires confirmation but no input is available (running non-interactively?): %w", err)
-			}
-
-			if strings.ToLower(strings.TrimSpace(response)) != "y" {
-				return fmt.Errorf("migration aborted by user")
-			}
-
-			// Backup .jxscout
-			if err := os.Rename(privateDirRoot, privateDirRoot+"bak"); err != nil {
-				return errutil.Wrap(err, "failed to backup .jxscout directory")
-			}
-
-			// Backup jxscout
-			if _, err := os.Stat(workingDirRoot); err == nil {
-				if err := os.Rename(workingDirRoot, workingDirRoot+"bak"); err != nil {
-					return errutil.Wrap(err, "failed to backup jxscout directory")
-				}
-			}
-
-			fmt.Println("\nBackup completed successfully.")
-			fmt.Println("You can find your old data in the .bak directories.")
-		}
-	}
-
-	return nil
-}
-
-func NewJXScout(options jxscouttypes.Options) (jxscouttypes.JXScout, error) {
-	jxscout, err := initJxscout(options)
+// Start opens the project's database and starts the pipeline on it: every
+// saved asset is beautified, searched for chunks and source maps, then
+// analysed, by workers that stop with ctx. Nothing here listens on a port.
+func Start(ctx context.Context, options jxscouttypes.Options) (*jxscouttypes.ModuleSDK, error) {
+	scope, err := newScope(options.ScopePatterns)
 	if err != nil {
-		return nil, errutil.Wrap(err, "failed to initialize jxscout")
+		return nil, err
 	}
 
-	jxscout.registerCoreModules()
-
-	return jxscout, nil
-}
-
-func initJxscout(options jxscouttypes.Options) (*jxscout, error) {
-	err := validateOptions(options)
-	if err != nil {
-		return nil, errutil.Wrap(err, "provided options are not valid")
+	level := slog.LevelInfo
+	if options.Debug {
+		level = slog.LevelDebug
 	}
-
-	err = common.UpdateProjectName(options.ProjectName)
-	if err != nil {
-		return nil, errutil.Wrap(err, "failed to update project name")
-	}
-
-	// buffer that stores logs to show in the UI
-	logBuffer := newLogBuffer(options.LogBufferSize)
-
-	logger := initializeLogger(logBuffer, options)
-
-	// Pro v2 agent_skills: auto-generate .agents/skills + .env so AI agents work out of the box
-	if loader := settings.NewSettingsLoader(options.ProjectName); true {
-		if s, err := loader.LoadSettings(); err == nil {
-			enabled := true
-			if v, ok := s.GetBool("agent_skills.enabled"); ok {
-				enabled = v
-			}
-			folderName := ".agents"
-			if v, ok := s.GetString("agent_skills.agents_folder_name"); ok && v != "" {
-				folderName = v
-			}
-			if err := agentskills.Initialize(options.ProjectName, enabled, folderName); err != nil {
-				logger.Warn("failed to initialize agent skills", "error", err)
-			}
-		}
-	}
-
-	scopeRegex := initializeScope(options.ScopePatterns)
-
-	scopeChecker := newScopeChecker(scopeRegex, logger)
-
-	fileService := assetservice.NewFileService(common.GetWorkingDirectory(options.ProjectName), logger)
-
-	eventBus := eventbus.NewInMemoryEventBus()
+	// stderr: stdout belongs to the MCP protocol.
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 
 	db, err := database.GetDatabase(options.ProjectName)
 	if err != nil {
 		return nil, errutil.Wrap(err, "failed to initialize database")
 	}
 
-	dbEventBus, err := dbeventbus.NewEventBus(db, logger)
+	bus, err := dbeventbus.NewEventBus(db, logger)
 	if err != nil {
 		return nil, errutil.Wrap(err, "failed to initialize db event bus")
 	}
 
+	fileService := assetservice.NewFileService(common.GetWorkingDirectory(options.ProjectName), logger)
+
 	assetService, err := assetservice.NewAssetService(assetservice.AssetServiceConfig{
-		EventBus:         dbEventBus,
-		SaveConcurrency:  options.AssetSaveConcurrency,
-		FetchConcurrency: options.AssetFetchConcurrency,
-		Logger:           logger,
-		FileService:      fileService,
-		Database:         db,
-		ProjectName:      options.ProjectName,
-		HTMLCacheTTL:     options.HTMLRequestsCacheTTL,
-		JSAssetCacheTTL:  options.JavascriptRequestsCacheTTL,
+		EventBus:        bus,
+		Logger:          logger,
+		FileService:     fileService,
+		Database:        db,
+		ProjectName:     options.ProjectName,
+		HTMLCacheTTL:    constants.DefaultHTMLRequestsCacheTTL,
+		JSAssetCacheTTL: constants.DefaultJavascriptRequestsCacheTTL,
 	})
 	if err != nil {
 		return nil, errutil.Wrap(err, "failed to initialize asset service")
 	}
 
-	httpServer := newHttpServer(logger)
-
-	assetFetcher := assetfetcher.NewAssetFetcher(assetfetcher.AssetFetcherOptions{
-		RateLimitingMaxRequestsPerMinute: options.RateLimitingMaxRequestsPerMinute,
-		RateLimitingMaxRequestsPerSecond: options.RateLimitingMaxRequestsPerSecond,
-	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-
-	jxscout := &jxscout{
-		options:      options,
-		logBuffer:    logBuffer,
-		log:          logger,
-		dbEventBus:   dbEventBus,
-		eventBus:     eventBus,
-		assetService: assetService,
-		modules:      []jxscouttypes.Module{},
-		httpServer:   httpServer,
-		scopeChecker: scopeChecker,
-		assetFetcher: assetFetcher,
-		fileService:  fileService,
-		db:           db,
-		ctx:          ctx,
-		cancel:       cancel,
+	sdk := &jxscouttypes.ModuleSDK{
+		Ctx:          ctx,
+		DBEventBus:   bus,
+		AssetService: assetService,
+		AssetFetcher: assetfetcher.NewAssetFetcher(assetfetcher.AssetFetcherOptions{
+			RateLimitingMaxRequestsPerSecond: options.RateLimitingMaxRequestsPerSecond,
+			InScope:                          scope.IsInScope,
+		}),
+		Options:     options,
+		Logger:      logger,
+		Scope:       scope,
+		FileService: fileService,
+		Database:    db,
 	}
 
-	return jxscout, nil
-}
-
-func (s *jxscout) registerCoreModules() {
-	overridesModule := overrides.NewOverridesModule(s.options.CaidoHostname, s.options.CaidoPort)
-	s.overridesModule = overridesModule
-
-	coreModules := []jxscouttypes.Module{
-		ingestion.NewIngestionModule(),
-		jsingestion.NewJSIngestionModule(s.options.DownloadReferedJS),
-		htmlingestion.NewHTMLIngestionModule(),
-		beautifier.NewBeautifier(s.options.BeautifierConcurrency),
-		chunkdiscoverer.NewChunkDiscovererModule(
-			s.options.ChunkDiscovererConcurrency,
-			s.options.ChunkDiscovererBruteForceLimit,
-		),
-		gitcommiter.NewGitCommiter(time.Minute * 5),
-		sourcemaps.NewSourceMaps(s.options.AssetSaveConcurrency),
-		overridesModule,
-		astanalyzer.NewAstAnalyzerModule(s.options.ASTAnalyzerConcurrency),
-		optimizer.NewOptimizerModule(s.options.OptimizerConcurrency),
-		unpacker.NewUnpackerModule(s.options.UnpackerConcurrency),
-		customanalyzers.NewCustomAnalyzerModule(),
-		bookmarks.NewBookmarkModule(),
-		screenshot.NewScreenshotModule(
-			s.options.ScreenshotConcurrency,
-			s.options.ScreenshotTimeout,
-			s.options.ScreenshotViewport,
-			s.options.EnableScreenshots,
-		),
-		reporter.NewReporterModule(),
-		differ.NewDifferModule(),
-		comparer.NewComparerModule(),
-		findingsmodule.NewFindingsModule(),
-		hooksmodule.NewHooksModule(),
-		monitoringmodule.NewMonitoringModule(),
-		observability.NewModule(),
-		assetgraph.NewModule(),
+	modules := []jxscouttypes.Module{
+		ingestion.NewModule(options.Concurrency),
+		beautifier.NewBeautifier(options.Concurrency),
+		chunkdiscoverer.NewChunkDiscovererModule(options.Concurrency, options.ChunkDiscovererBruteForceLimit),
+		sourcemaps.NewSourceMaps(options.Concurrency),
+		astanalyzer.NewAstAnalyzerModule(options.Concurrency),
 	}
-
-	for _, module := range coreModules {
-		s.RegisterModule(module)
-	}
-}
-
-func (s *jxscout) RegisterModule(module jxscouttypes.Module) error {
-	s.modulesMutex.Lock()
-	defer s.modulesMutex.Unlock()
-
-	if s.started {
-		return errors.New("cant register module after server is started")
-	}
-
-	s.modules = append(s.modules, module)
-
-	return nil
-}
-
-// Starts the jxscout server with the prompt
-func (s *jxscout) Start() error {
-	err := s.start()
-	if err != nil {
-		return errutil.Wrap(err, "failed to start server")
-	}
-
-	// Headless (no usable TTY): block until context cancelled instead of launching the TUI
-	if !hasTTY() {
-		s.log.Info("no TTY detected, running headless (press Ctrl+C to stop)")
-		sigChan := make(chan os.Signal, 1)
-		signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
-		<-sigChan
-		return s.Stop()
-	}
-
-	s.runPrompt()
-
-	return nil
-}
-
-// hasTTY reports whether a real controlling terminal is available for the TUI
-func hasTTY() bool {
-	f, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
-	if err != nil {
-		return false
-	}
-	f.Close()
-	return true
-}
-
-func (s *jxscout) start() error {
-	r := chi.NewRouter()
-
-	r.Use(middleware.RequestID)
-	r.Use(middleware.Recoverer)
-
-	websocketServer := websocket.NewWebsocketServer(r, s.log)
-	s.websocketServer = websocketServer
-
-	err := s.initializeModules(r)
-	if err != nil {
-		return errutil.Wrap(err, "failed to initialize modules")
-	}
-
-	s.startMemoryMonitoring()
-
-	s.log.Info("starting server", "port", s.options.Port)
-
-	s.server = &http.Server{
-		Addr:    fmt.Sprintf("%s:%d", s.options.Hostname, s.options.Port),
-		Handler: r,
-	}
-
-	if os.Getenv("JXSCOUT_DEBUG") == "true" {
-		err := s.server.ListenAndServe()
-		if err != nil && err != http.ErrServerClosed {
-			s.log.Error("failed to start server", "port", s.options.Port, "error", err)
-		}
-	} else {
-		go func() {
-			err := s.server.ListenAndServe()
-			if err != nil && err != http.ErrServerClosed {
-				s.log.Error("failed to start server", "port", s.options.Port, "error", err)
-				return
-			}
-		}()
-	}
-
-	return nil
-}
-
-func (s *jxscout) initializeModules(r jxscouttypes.Router) error {
-	s.modulesMutex.Lock()
-	defer s.modulesMutex.Unlock()
-
-	s.started = true
-
-	s.modulesSDK = &jxscouttypes.ModuleSDK{
-		DBEventBus:       s.dbEventBus,
-		InMemoryEventBus: s.eventBus,
-		Router:           r,
-		AssetService:     s.assetService,
-		Options:          s.options,
-		HTTPServer:       s.httpServer,
-		WebsocketServer:  s.websocketServer,
-		Logger:           s.log,
-		Scope:            s.scopeChecker,
-		AssetFetcher:     s.assetFetcher,
-		FileService:      s.fileService,
-		Database:         s.db,
-		Ctx:              s.ctx,
-	}
-
-	for _, module := range s.modules {
-		err := module.Initialize(s.modulesSDK)
-		if err != nil {
-			return errutil.Wrap(err, "failed to initialize module")
+	for _, module := range modules {
+		if err := module.Initialize(sdk); err != nil {
+			return nil, errutil.Wrap(err, "failed to initialize module")
 		}
 	}
 
-	return nil
-}
-
-// Stop gracefully shuts down the JXScout server
-func (s *jxscout) Stop() error {
-	s.cancel()
-
-	if s.server == nil {
-		return nil
-	}
-
-	s.log.Info("shutting down server")
-
-	if err := s.websocketServer.Shutdown(time.Second * 10); err != nil {
-		s.log.Error("failed to shutdown websocket server gracefully", "error", err)
-		return errutil.Wrap(err, "failed to shutdown websocket server gracefully")
-	}
-
-	if err := s.server.Shutdown(s.ctx); err != nil {
-		s.log.Error("failed to shutdown server gracefully", "error", err)
-		return errutil.Wrap(err, "failed to shutdown server gracefully")
-	}
-
-	s.log.Info("server stopped successfully")
-
-	return nil
-}
-
-func (s *jxscout) Restart(options jxscouttypes.Options) (*jxscout, error) {
-	jxscout, err := initJxscout(options)
-	if err != nil {
-		s.log.Error("failed to restart jxscout", "error", err)
-		return nil, errutil.Wrap(err, "failed to restart jxscout")
-	}
-
-	s.log.Info("restarting server")
-
-	err = s.Stop()
-	if err != nil {
-		s.log.Error("failed to stop server", "error", err)
-		return nil, errutil.Wrap(err, "failed to stop server")
-	}
-
-	s.log.Info("server stopped successfully")
-
-	s.log.Info("starting new server")
-
-	s = jxscout
-
-	s.registerCoreModules()
-
-	go func() {
-		// use private method so we don't restart the prompt
-		err := s.start()
-		if err != nil {
-			s.log.Error("failed to restart server", "error", err)
-		}
-	}()
-
-	return s, nil
-}
-
-func (s *jxscout) GetOptions() jxscouttypes.Options {
-	return s.options
-}
-
-func (s *jxscout) GetOverridesModule() overrides.OverridesModule {
-	return s.overridesModule
-}
-
-func (s *jxscout) Ctx() context.Context {
-	return s.ctx
-}
-
-func (s *jxscout) GetAssetService() jxscouttypes.AssetService {
-	return s.assetService
-}
-
-func (s *jxscout) TruncateTables() error {
-	_, err := s.db.Exec(`
-		DELETE FROM asset_relationships;
-		DELETE FROM assets;
-		DELETE FROM ast_analysis_results;
-		DELETE FROM event_processing;
-		DELETE FROM events;
-		DELETE FROM overrides;
-		DELETE FROM reversed_sourcemaps;
-		DELETE FROM sourcemaps;
-	`)
-	if err != nil {
-		return errutil.Wrap(err, "failed to truncate tables")
-	}
-
-	return nil
+	return sdk, nil
 }

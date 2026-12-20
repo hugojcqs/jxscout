@@ -2,29 +2,21 @@ package common
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/herraristotle/jxscout/internal/core/errutil"
-	"github.com/herraristotle/jxscout/pkg/constants"
 )
-
-func StrPtr(s *string) string {
-	if s == nil {
-		return ""
-	}
-
-	return *s
-}
 
 func NormalizeURL(rawURL string) string {
 	parsedURL, err := url.Parse(rawURL)
@@ -59,7 +51,7 @@ func NormalizeHTMLURL(rawURL string) (string, error) {
 // jsPatterns are compiled once: isLikelyJavaScript runs on every ingested
 // response, and matching recompiled regexes dominated its cost.
 var jsPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`\bfunction\s+[\w$]+\s*\(`), // function declarations
+	regexp.MustCompile(`\bfunction\s+[\w$]+\s*\(`),                 // function declarations
 	regexp.MustCompile(`\b(const|let|var)\s+[$A-Za-z_]\w*\s*[=;]`), // variable declarations
 	regexp.MustCompile(`\bif\s*\(.*\)\s*\{`),                       // if statements
 	regexp.MustCompile(`\bfor\s*\(.*\)\s*\{`),                      // for loops
@@ -101,15 +93,6 @@ func DetectContentType(content *string) ContentType {
 	return ""
 }
 
-func IsRelativePath(str string) bool {
-	u, err := url.Parse(str)
-	if err == nil && u.Host != "" {
-		return false
-	}
-
-	return true
-}
-
 func Hash(content string) string {
 	hasher := sha256.New()
 	hasher.Write([]byte(content))
@@ -137,17 +120,6 @@ func GetPrivateDirectory(projectName string) string {
 	return filepath.Join(GetHome(), ".jxscout", projectName)
 }
 
-func FileExists(filePath string) (bool, error) {
-	info, err := os.Stat(filePath)
-	if os.IsNotExist(err) {
-		return false, nil
-	}
-	if err != nil {
-		return false, errutil.Wrap(err, "failed to check if file exists")
-	}
-	return !info.IsDir(), nil
-}
-
 func ExponentialBackoff(retry int) time.Duration {
 	// Base delay of 1 second
 	baseDelay := time.Second
@@ -162,24 +134,6 @@ func ExponentialBackoff(retry int) time.Duration {
 	}
 
 	return delay
-}
-
-func AppendAll[T any](slices ...[]T) []T {
-	// Calculate total length
-	totalLen := 0
-	for _, s := range slices {
-		totalLen += len(s)
-	}
-
-	// Pre-allocate the result slice
-	result := make([]T, 0, totalLen)
-
-	// Append all slices
-	for _, s := range slices {
-		result = append(result, s...)
-	}
-
-	return result
 }
 
 // stolen from https://github.com/BishopFox/jsluice/blob/main/analyzer.go#L70
@@ -198,43 +152,50 @@ func IsProbablyHTML(source []byte) bool {
 	return false
 }
 
-func NormalizePathForDBCheck(filePath string) string {
-	if runtime.GOOS == "windows" && len(filePath) >= 2 && filePath[1] == ':' {
-		// Normalize drive letter to uppercase for comparison, assuming DB stores uppercase
-		driveLetter := strings.ToUpper(string(filePath[0]))
-		filePath = driveLetter + filePath[1:]
-	}
-
-	return filePath
-}
-
-func GetProjectName() (string, error) {
-	projectNamePath := filepath.Join(GetPrivateDirectoryRoot(), "current_project")
-	content, err := os.ReadFile(projectNamePath)
+// SplitFile names a saved file as the agents see it: its path under the
+// project's working directory, with forward slashes, and the host it belongs
+// to. The layout is original/<host>/... and sourcemaps/reversed/<host>/<bundle>/...
+func SplitFile(workingDirectory, path string) (file, host string) {
+	rel, err := filepath.Rel(workingDirectory, path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return constants.DefaultProjectName, nil
-		}
-		return "", errutil.Wrap(err, "failed to read current project name")
+		return filepath.ToSlash(path), ""
 	}
-	return strings.TrimSpace(string(content)), nil
-}
+	file = filepath.ToSlash(rel)
 
-func UpdateProjectName(projectName string) error {
-	projectNamePath := filepath.Join(GetPrivateDirectoryRoot(), "current_project")
-
-	// Ensure the directory exists
-	if err := os.MkdirAll(filepath.Dir(projectNamePath), 0755); err != nil {
-		return errutil.Wrap(err, "failed to create directory for project name file")
+	parts := strings.Split(strings.TrimPrefix(file, "sourcemaps/reversed/"), "/")
+	if strings.HasPrefix(file, "original/") && len(parts) > 1 {
+		return file, parts[1]
 	}
-
-	if err := os.WriteFile(projectNamePath, []byte(projectName), 0644); err != nil {
-		return errutil.Wrap(err, "failed to write project name")
-	}
-
-	return nil
+	return file, parts[0]
 }
 
 func ToPtr[T any](v T) *T {
 	return &v
+}
+
+// ExecError adds what the command wrote on stderr, which exec.ExitError holds apart.
+func ExecError(err error) error {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && len(exit.Stderr) > 0 {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(exit.Stderr)))
+	}
+	return err
+}
+
+// Within reports whether path is inside dir. File names here come from a
+// target's URLs and source maps, so every write and read is checked with it.
+func Within(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && filepath.IsLocal(rel)
+}
+
+// SameHostHeaders gives the headers only for a URL on the host they were
+// recorded on: a session cookie never follows a script or a map to another host.
+func SameHostHeaders(from, to string, headers map[string]string) map[string]string {
+	a, errA := url.Parse(from)
+	b, errB := url.Parse(to)
+	if errA != nil || errB != nil || a.Host != b.Host {
+		return nil
+	}
+	return headers
 }

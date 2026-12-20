@@ -1,12 +1,10 @@
 package astanalyzer
 
 import (
-	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	assetservice "github.com/herraristotle/jxscout/internal/core/asset-service"
 	"github.com/herraristotle/jxscout/internal/core/common"
 	"github.com/herraristotle/jxscout/internal/core/dbeventbus"
 	"github.com/herraristotle/jxscout/internal/core/errutil"
@@ -23,7 +20,9 @@ import (
 	jxscouttypes "github.com/herraristotle/jxscout/pkg/types"
 )
 
-const analyzerVersion = 4
+// Raised whenever the analyzers or the way their matches are stored change:
+// a file analysed by an older version is analysed again the next time it is saved.
+const analyzerVersion = 5
 
 //go:embed ast-analyzer.js
 var astAnalyzerBinary []byte
@@ -56,19 +55,15 @@ var parserWin32Arm64Msvc []byte
 var parserWin32X64Msvc []byte
 
 type astAnalyzerModule struct {
-	sdk                   *jxscouttypes.ModuleSDK
-	repo                  *astAnalyzerRepository
-	astAnalyzerBinaryPath string
-	concurrency           int
-	wsServer              *wsServer
-	nativeLibraryPath     string
+	sdk               *jxscouttypes.ModuleSDK
+	repo              *astAnalyzerRepository
+	scriptPath        string
+	nativeLibraryPath string
+	concurrency       int
 }
 
 func NewAstAnalyzerModule(concurrency int) *astAnalyzerModule {
-	module := &astAnalyzerModule{
-		concurrency: concurrency,
-	}
-	return module
+	return &astAnalyzerModule{concurrency: concurrency}
 }
 
 func (m *astAnalyzerModule) Initialize(sdk *jxscouttypes.ModuleSDK) error {
@@ -80,161 +75,80 @@ func (m *astAnalyzerModule) Initialize(sdk *jxscouttypes.ModuleSDK) error {
 	}
 	m.repo = repo
 
-	m.wsServer = newWsServer(sdk, m)
+	parser, parserName, err := nativeParser()
+	if err != nil {
+		return err
+	}
 
 	saveDir := filepath.Join(common.GetPrivateDirectoryRoot(), "extracted")
-
-	// Create the directory if it doesn't exist
 	if err := os.MkdirAll(saveDir, 0755); err != nil {
 		return errutil.Wrap(err, "failed to create binaries directory")
 	}
 
-	// Define the path for the extracted binary
-	binaryPath := filepath.Join(saveDir, "ast-analyzer.js")
-	if err := os.WriteFile(binaryPath, astAnalyzerBinary, 0755); err != nil {
-		return errutil.Wrap(err, "failed to write ast analyzer file")
-	}
-
-	parserDarwinArm64Path := filepath.Join(saveDir, "parser.darwin-arm64.node")
-	if err := os.WriteFile(parserDarwinArm64Path, parserDarwinArm64, 0755); err != nil {
-		return errutil.Wrap(err, "failed to write parser darwin arm64 file")
-	}
-
-	parserDarwinX64Path := filepath.Join(saveDir, "parser.darwin-x64.node")
-	if err := os.WriteFile(parserDarwinX64Path, parserDarwinX64, 0755); err != nil {
-		return errutil.Wrap(err, "failed to write parser darwin x64 file")
-	}
-
-	parserLinuxArmGnueabihfPath := filepath.Join(saveDir, "parser.linux-arm-gnueabihf.node")
-	if err := os.WriteFile(parserLinuxArmGnueabihfPath, parserLinuxArmGnueabihf, 0755); err != nil {
-		return errutil.Wrap(err, "failed to write parser linux arm gnueabihf file")
-	}
-
-	parserLinuxArm64GnuPath := filepath.Join(saveDir, "parser.linux-arm64-gnu.node")
-	if err := os.WriteFile(parserLinuxArm64GnuPath, parserLinuxArm64Gnu, 0755); err != nil {
-		return errutil.Wrap(err, "failed to write parser linux arm64 gnu file")
-	}
-
-	parserLinuxArm64MuslPath := filepath.Join(saveDir, "parser.linux-arm64-musl.node")
-	if err := os.WriteFile(parserLinuxArm64MuslPath, parserLinuxArm64Musl, 0755); err != nil {
-		return errutil.Wrap(err, "failed to write parser linux arm64 musl file")
-	}
-
-	parserLinuxX64GnuPath := filepath.Join(saveDir, "parser.linux-x64-gnu.node")
-	if err := os.WriteFile(parserLinuxX64GnuPath, parserLinuxX64Gnu, 0755); err != nil {
-		return errutil.Wrap(err, "failed to write parser linux x64 gnu file")
-	}
-
-	parserLinuxX64MuslPath := filepath.Join(saveDir, "parser.linux-x64-musl.node")
-	if err := os.WriteFile(parserLinuxX64MuslPath, parserLinuxX64Musl, 0755); err != nil {
-		return errutil.Wrap(err, "failed to write parser linux x64 musl file")
-	}
-
-	parserWin32Arm64MsvcPath := filepath.Join(saveDir, "parser.win32-arm64-msvc.node")
-	if err := os.WriteFile(parserWin32Arm64MsvcPath, parserWin32Arm64Msvc, 0755); err != nil {
-		return errutil.Wrap(err, "failed to write parser win32 arm64 msvc file")
-	}
-
-	parserWin32X64MsvcPath := filepath.Join(saveDir, "parser.win32-x64-msvc.node")
-	if err := os.WriteFile(parserWin32X64MsvcPath, parserWin32X64Msvc, 0755); err != nil {
-		return errutil.Wrap(err, "failed to write parser win32 x64 msvc file")
-	}
-
-	m.astAnalyzerBinaryPath = binaryPath
-
-	go func() {
-		err := m.subscribeAssetBeautified()
-		if err != nil {
-			m.sdk.Logger.Error("failed to subscribe to asset saved topic", "err", err)
+	m.scriptPath = filepath.Join(saveDir, "ast-analyzer.js")
+	m.nativeLibraryPath = filepath.Join(saveDir, parserName)
+	for path, content := range map[string][]byte{m.scriptPath: astAnalyzerBinary, m.nativeLibraryPath: parser} {
+		if err := os.WriteFile(path, content, 0755); err != nil {
+			return errutil.Wrapf(err, "failed to write %s", path)
 		}
-	}()
+	}
 
-	return nil
+	return m.subscribe()
 }
 
-func (m *astAnalyzerModule) subscribeAssetBeautified() error {
-	m.sdk.DBEventBus.Subscribe(m.sdk.Ctx, beautifier.TopicBeautifierAssetSaved, "ast-analyzer", func(ctx context.Context, payload []byte) error {
-		var event beautifier.EventBeautifierAssetSaved
-		err := json.Unmarshal(payload, &event)
-		if err != nil {
-			return errutil.Wrap(err, "failed to unmarshal payload")
-		}
-
-		assetServiceAsset, err := m.sdk.AssetService.GetAssetByID(ctx, event.AssetID)
-		if err != nil {
-			return dbeventbus.NewRetriableError(errutil.Wrap(err, "failed to get asset"))
-		}
-
-		if !isJavaScriptAsset(assetServiceAsset) {
-			return nil
-		}
-
-		asset := asset{
-			ID:        assetServiceAsset.ID,
-			Path:      assetServiceAsset.Path,
-			AssetType: AssetTypeOriginalAsset,
-		}
-
-		_, err = m.analyzeAsset(asset, event.Updated)
-		if err != nil {
-			return errutil.Wrapf(err, "failed to analyze asset: %s", asset.Path)
-		}
-
-		return nil
-	}, dbeventbus.Options{
+func (m *astAnalyzerModule) subscribe() error {
+	options := dbeventbus.Options{
 		Concurrency:       m.concurrency,
 		MaxRetries:        3,
 		Backoff:           common.ExponentialBackoff,
 		PollInterval:      1 * time.Second,
 		HeartbeatInterval: 10 * time.Second,
-	})
+	}
 
-	m.sdk.DBEventBus.Subscribe(m.sdk.Ctx, sourcemaps.TopicSourcemapsReversedSourcemapSaved, "ast-analyzer", func(ctx context.Context, payload []byte) error {
-		var event sourcemaps.EventSourcemapsReversedSourcemapSaved
-		err := json.Unmarshal(payload, &event)
-		if err != nil {
+	err := m.sdk.DBEventBus.Subscribe(m.sdk.Ctx, beautifier.TopicBeautifierAssetSaved, "ast-analyzer", func(ctx context.Context, payload []byte) error {
+		var event beautifier.EventBeautifierAssetSaved
+		if err := json.Unmarshal(payload, &event); err != nil {
 			return errutil.Wrap(err, "failed to unmarshal payload")
 		}
 
-		var reversedSourcemap sourcemaps.ReversedSourcemap
-		err = m.sdk.Database.GetContext(ctx, &reversedSourcemap, "SELECT * FROM reversed_sourcemaps WHERE id = ?", event.ReversedSourcemapID)
+		saved, err := m.sdk.AssetService.GetAssetByID(ctx, event.AssetID)
+		if err != nil {
+			return dbeventbus.NewRetriableError(errutil.Wrap(err, "failed to get asset"))
+		}
+		if saved.ContentType != common.ContentTypeJS {
+			return nil
+		}
+
+		return m.analyzeAsset(ctx, asset{ID: saved.ID, Path: saved.Path, AssetType: AssetTypeOriginalAsset}, event.Updated)
+	}, options)
+	if err != nil {
+		return err
+	}
+
+	// A second queue name, so that the two show as two steps of the pipeline.
+	return m.sdk.DBEventBus.Subscribe(m.sdk.Ctx, sourcemaps.TopicSourcemapsReversedSourcemapSaved, "ast-analyzer-sources", func(ctx context.Context, payload []byte) error {
+		var event sourcemaps.EventSourcemapsReversedSourcemapSaved
+		if err := json.Unmarshal(payload, &event); err != nil {
+			return errutil.Wrap(err, "failed to unmarshal payload")
+		}
+
+		var reversed sourcemaps.ReversedSourcemap
+		err := m.sdk.Database.GetContext(ctx, &reversed, "SELECT * FROM reversed_sourcemaps WHERE id = ?", event.ReversedSourcemapID)
 		if err != nil {
 			return dbeventbus.NewRetriableError(errutil.Wrap(err, "failed to get reversed sourcemap"))
 		}
 
-		asset := asset{
-			ID:        reversedSourcemap.ID,
-			Path:      reversedSourcemap.Path,
-			AssetType: AssetTypeReversedSourcemap,
-		}
-
-		_, err = m.analyzeAsset(asset, false)
-		if err != nil {
-			return errutil.Wrapf(err, "failed to analyze asset: %s", asset.Path)
-		}
-
-		return nil
-	}, dbeventbus.Options{
-		Concurrency:       m.concurrency,
-		MaxRetries:        3,
-		Backoff:           common.ExponentialBackoff,
-		PollInterval:      1 * time.Second,
-		HeartbeatInterval: 10 * time.Second,
-	})
-
-	return nil
+		return m.analyzeAsset(ctx, asset{ID: reversed.ID, Path: reversed.Path, AssetType: AssetTypeReversedSourcemap}, false)
+	}, options)
 }
 
-func isJavaScriptAsset(asset assetservice.Asset) bool {
-	if asset.IsInlineJS {
-		return true
-	}
-
-	if asset.ContentType == common.ContentTypeJS {
-		return true
-	}
-
-	return false
+// AnalyzerMatch is one match as the analyzer script prints it.
+type AnalyzerMatch struct {
+	AnalyzerName string          `json:"analyzerName"`
+	Value        string          `json:"value"`
+	Start        Position        `json:"start"`
+	Tags         map[string]bool `json:"tags"`
+	Extra        json.RawMessage `json:"extra,omitempty"`
 }
 
 type Position struct {
@@ -244,219 +158,84 @@ type Position struct {
 	Column int64 `json:"column"`
 }
 
-func (m *astAnalyzerModule) analyzeAsset(asset asset, force bool) (astAnalysis, error) {
-	// Get existing analyses for this asset
-	analysis, found, err := m.repo.getASTAnalysisByAssetID(m.sdk.Ctx, asset.ID, asset.AssetType)
+func (m *astAnalyzerModule) analyzeAsset(ctx context.Context, asset asset, force bool) error {
+	upToDate, err := m.repo.isAnalysed(ctx, asset)
 	if err != nil {
-		return analysis, dbeventbus.NewRetriableError(errutil.Wrap(err, "failed to get existing analyses"))
+		return dbeventbus.NewRetriableError(errutil.Wrap(err, "failed to get existing analysis"))
+	}
+	if upToDate && !force {
+		return nil
 	}
 
-	if found && analysis.AnalyzerVersion == analyzerVersion && !force {
-		m.sdk.Logger.Debug("analysis is up to date, skipping", "asset_id", asset.ID, "analysis", analysis.ID)
-		return analysis, nil
-	}
-
-	// Run the AST analyzer script with specific analyzers
-	results, err := m.execASTAnalyzer(asset)
+	out, err := m.execASTAnalyzer(ctx, asset)
 	if err != nil {
-		return analysis, errutil.Wrap(err, "failed to execute ast analyzer")
+		return errutil.Wrapf(err, "failed to analyze %s", asset.Path)
 	}
 
-	// make sure output is in the correct format
-	var output []AnalyzerMatch
-	if err := json.Unmarshal([]byte(results), &output); err != nil {
-		return analysis, errutil.Wrapf(err, "failed to parse ast analyzer output: %s", results)
+	var matches []AnalyzerMatch
+	if err := json.Unmarshal(out, &matches); err != nil {
+		return errutil.Wrapf(err, "failed to parse ast analyzer output for %s", asset.Path)
 	}
 
 	// File-level: flag postMessage activity with no origin check anywhere
 	// in the file (ported from jsrip inspector.py).
-	risk := correlatePostMessageOriginRisk(output)
-	if risk.IsRisk {
-		for i := range output {
-			if output[i].AnalyzerName == "postmessage" || output[i].AnalyzerName == "message-listener" {
-				if output[i].Tags == nil {
-					output[i].Tags = map[string]bool{}
+	if correlatePostMessageOriginRisk(matches).IsRisk {
+		for i := range matches {
+			if matches[i].AnalyzerName == "postmessage" || matches[i].AnalyzerName == "message-listener" {
+				if matches[i].Tags == nil {
+					matches[i].Tags = map[string]bool{}
 				}
-				output[i].Tags["postmessage-origin-risk"] = true
+				matches[i].Tags["postmessage-origin-risk"] = true
 			}
 		}
-
-		// Re-serialize so the stored results carry the flags.
-		flaggedJSON, err := json.Marshal(output)
-		if err != nil {
-			return analysis, errutil.Wrap(err, "failed to re-serialize flagged ast analysis results")
-		}
-		results = string(flaggedJSON)
 	}
 
-	analysis = astAnalysis{
-		AssetID:         asset.ID,
-		AnalyzerVersion: analyzerVersion,
-		Results:         results,
-		AssetType:       asset.AssetType,
-		AssetPath:       asset.Path,
+	file, host := common.SplitFile(common.GetWorkingDirectory(m.sdk.Options.ProjectName), asset.Path)
+	if err := m.repo.saveAnalysis(ctx, asset, file, host, matches); err != nil {
+		return dbeventbus.NewRetriableError(errutil.Wrap(err, "failed to store ast analysis results"))
 	}
 
-	// Store the results in the database
-	if err := m.repo.createAnalysis(m.sdk.Ctx, analysis); err != nil {
-		return analysis, dbeventbus.NewRetriableError(errutil.Wrap(err, "failed to store ast analysis results"))
-	}
-
-	// Notify subscribers (hooks) that matches were created
-	if len(output) > 0 {
-		fileType := "js"
-		if asset.AssetType == AssetTypeReversedSourcemap {
-			fileType = "reversed_source"
-		} else if asset.ContentType == string(common.ContentTypeHTML) {
-			fileType = "html"
-		}
-
-		matches := make([]map[string]any, 0, len(output))
-		for _, m := range output {
-			matches = append(matches, map[string]any{
-				"match_kind":  m.AnalyzerName,
-				"match_value": m.Value,
-				"position": map[string]any{
-					"start": map[string]any{"line": m.Start.Line, "column": m.Start.Column},
-					"end":   map[string]any{"line": m.End.Line, "column": m.End.Column},
-				},
-			})
-		}
-
-		if err := m.sdk.DBEventBus.Publish(m.sdk.Ctx, m.sdk.Database, "ast_analyzer.matches_created", struct {
-			AssetID  int64          `json:"asset_id"`
-			FileType string         `json:"file_type"`
-			FilePath string         `json:"file_path"`
-			Matches  []map[string]any `json:"matches"`
-		}{AssetID: asset.ID, FileType: fileType, FilePath: asset.Path, Matches: matches}); err != nil {
-			m.sdk.Logger.Error("failed to publish matches_created event", "asset_id", asset.ID, "error", err)
-		}
-	}
-
-	return analysis, nil
+	return nil
 }
 
-func getLibcVariant() (string, error) {
-	// Try `ldd --version`, which outputs different text for musl vs glibc
-	cmd := exec.Command("ldd", "--version")
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-
-	if err := cmd.Run(); err != nil {
-		return "", errutil.Wrap(err, "failed to detect libc")
+// nativeParser is the oxc binding of this platform, of the nine embedded.
+func nativeParser() ([]byte, string, error) {
+	libc := "gnu"
+	if runtime.GOOS == "linux" {
+		// ldd names its libc; a failure to run it means glibc, the common case.
+		out, _ := exec.Command("ldd", "--version").CombinedOutput()
+		if strings.Contains(strings.ToLower(string(out)), "musl") {
+			libc = "musl"
+		}
 	}
 
-	output := out.String()
-	if strings.Contains(strings.ToLower(output), "musl") {
-		return "musl", nil
-	} else if strings.Contains(strings.ToLower(output), "glibc") || strings.Contains(strings.ToLower(output), "gnu") {
-		return "gnu", nil
+	switch runtime.GOOS + "-" + runtime.GOARCH + "-" + libc {
+	case "darwin-arm64-gnu":
+		return parserDarwinArm64, "parser.darwin-arm64.node", nil
+	case "darwin-amd64-gnu":
+		return parserDarwinX64, "parser.darwin-x64.node", nil
+	case "linux-arm-gnu":
+		return parserLinuxArmGnueabihf, "parser.linux-arm-gnueabihf.node", nil
+	case "linux-arm64-gnu":
+		return parserLinuxArm64Gnu, "parser.linux-arm64-gnu.node", nil
+	case "linux-arm64-musl":
+		return parserLinuxArm64Musl, "parser.linux-arm64-musl.node", nil
+	case "linux-amd64-gnu":
+		return parserLinuxX64Gnu, "parser.linux-x64-gnu.node", nil
+	case "linux-amd64-musl":
+		return parserLinuxX64Musl, "parser.linux-x64-musl.node", nil
+	case "windows-arm64-gnu":
+		return parserWin32Arm64Msvc, "parser.win32-arm64-msvc.node", nil
+	case "windows-amd64-gnu":
+		return parserWin32X64Msvc, "parser.win32-x64-msvc.node", nil
 	}
-
-	return "gnu", nil // fallback to gnu
+	return nil, "", fmt.Errorf("unsupported platform: %s-%s", runtime.GOOS, runtime.GOARCH)
 }
 
-func (m *astAnalyzerModule) getNativeLibraryPath() (result string, err error) {
-	if m.nativeLibraryPath != "" {
-		return m.nativeLibraryPath, nil
-	}
+func (m *astAnalyzerModule) execASTAnalyzer(ctx context.Context, asset asset) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "bun", "run", m.scriptPath, asset.Path)
+	cmd.Env = append(os.Environ(), "NAPI_RS_NATIVE_LIBRARY_PATH="+m.nativeLibraryPath)
 
-	basePath := filepath.Join(common.GetPrivateDirectoryRoot(), "extracted")
-
-	switch runtime.GOOS {
-	case "darwin":
-		switch runtime.GOARCH {
-		case "arm64":
-			result = filepath.Join(basePath, "parser.darwin-arm64.node")
-		case "amd64":
-			result = filepath.Join(basePath, "parser.darwin-x64.node")
-		}
-
-	case "linux":
-		libc, err := getLibcVariant()
-		if err != nil {
-			return "", err
-		}
-
-		switch runtime.GOARCH {
-		case "arm":
-			result = filepath.Join(basePath, "parser.linux-arm-gnueabihf.node")
-		case "arm64":
-			result = filepath.Join(basePath, fmt.Sprintf("parser.linux-arm64-%s.node", libc))
-		case "amd64":
-			result = filepath.Join(basePath, fmt.Sprintf("parser.linux-x64-%s.node", libc))
-		}
-
-	case "windows":
-		switch runtime.GOARCH {
-		case "arm64":
-			result = filepath.Join(basePath, "parser.win32-arm64-msvc.node")
-		case "amd64":
-			result = filepath.Join(basePath, "parser.win32-x64-msvc.node")
-		}
-	}
-
-	if result == "" {
-		return "", fmt.Errorf("unsupported platform: %s-%s", runtime.GOOS, runtime.GOARCH)
-	}
-
-	m.nativeLibraryPath = result
-
-	return result, nil
-}
-
-func (m *astAnalyzerModule) execASTAnalyzer(asset asset) (string, error) {
-	// Get the absolute path of the asset
-	absPath, err := filepath.Abs(asset.Path)
-	if err != nil {
-		return "", errutil.Wrap(err, "failed to get absolute path of asset")
-	}
-
-	// Run the AST analyzer script with Node.js
-	cmd := exec.Command("bun", "run", m.astAnalyzerBinaryPath, absPath)
-
-	nativeLibraryPath, err := m.getNativeLibraryPath()
-	if err != nil {
-		return "", errutil.Wrap(err, "failed to get native library path")
-	}
-
-	cmd.Env = append(os.Environ(), "NAPI_RS_NATIVE_LIBRARY_PATH="+nativeLibraryPath)
-
-	m.sdk.Logger.Debug("executing ast analyzer", "asset_id", asset.ID, "path", absPath, "cmd", cmd.String())
-
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return "", errutil.Wrap(err, "error creating stdout pipe")
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return "", errutil.Wrap(err, "error creating stderr pipe")
-	}
-
-	if err := cmd.Start(); err != nil {
-		return "", errutil.Wrap(err, "error starting command")
-	}
-
-	// Read the output
-	outputBytes, err := io.ReadAll(stdout)
-	if err != nil {
-		return "", errutil.Wrap(err, "failed to read stdout")
-	}
-
-	// Check for errors in stderr
-	stderrBytes, err := io.ReadAll(stderr)
-	if err != nil {
-		return "", errutil.Wrap(err, "failed to read stderr")
-	}
-	if len(stderrBytes) > 0 {
-		return "", fmt.Errorf("error executing ast analyzer: %s", strings.TrimSpace(string(stderrBytes)))
-	}
-
-	// Wait for the command to finish
-	if err := cmd.Wait(); err != nil {
-		return "", errutil.Wrap(err, "error running ast analyzer script")
-	}
-
-	return string(outputBytes), nil
+	out, err := cmd.Output()
+	return out, common.ExecError(err)
 }

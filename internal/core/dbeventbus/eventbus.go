@@ -54,6 +54,58 @@ type Options struct {
 type EventBus struct {
 	db  *sqlx.DB
 	log *slog.Logger
+	// Written by Subscribe during start-up alone, read by Stats afterwards.
+	subs []subscription
+}
+
+type subscription struct{ topic, queue string }
+
+// QueueStat is what one subscriber still has to do. Waiting counts an event
+// from the moment it is published, not from the moment a worker claims it.
+type QueueStat struct {
+	Step    string `json:"step" db:"step"`
+	Waiting int    `json:"waiting" db:"waiting"`
+	Failed  int    `json:"failed" db:"failed"`
+}
+
+// Failure is one event a subscriber gave up on.
+type Failure struct {
+	Step    string `json:"step" db:"step"`
+	Error   string `json:"error" db:"error"`
+	Payload string `json:"payload" db:"payload"`
+}
+
+func (b *EventBus) Stats(ctx context.Context) ([]QueueStat, error) {
+	stats := make([]QueueStat, 0, len(b.subs))
+	for _, s := range b.subs {
+		stat := QueueStat{}
+		err := b.db.GetContext(ctx, &stat,
+			`SELECT ? AS step,
+			        COALESCE(SUM(ep.status IS NULL OR ep.status IN (?, ?, ?)), 0) AS waiting,
+			        COALESCE(SUM(ep.status = ?), 0) AS failed
+			 FROM events e
+			 LEFT JOIN event_processing ep ON ep.event_id = e.id AND ep.subscriber = ?
+			 WHERE e.name = ?`,
+			s.queue, statusPending, statusProcessing, statusRetry, statusFailed, s.queue, s.topic)
+		if err != nil {
+			return nil, errutil.Wrap(err, "failed to count events")
+		}
+		stats = append(stats, stat)
+	}
+	return stats, nil
+}
+
+func (b *EventBus) Failures(ctx context.Context, limit int) ([]Failure, error) {
+	failures := []Failure{}
+	err := b.db.SelectContext(ctx, &failures,
+		`SELECT ep.subscriber AS step, COALESCE(ep.error_message, '') AS error, e.payload
+		 FROM event_processing ep JOIN events e ON e.id = ep.event_id
+		 WHERE ep.status = ? ORDER BY ep.finished_at DESC LIMIT ?`,
+		statusFailed, limit)
+	if err != nil {
+		return nil, errutil.Wrap(err, "failed to read failed events")
+	}
+	return failures, nil
 }
 
 type Event struct {
@@ -140,6 +192,8 @@ func (b *EventBus) Publish(ctx context.Context, tx sqlx.ExecerContext, topic str
 type Handler func(ctx context.Context, payload []byte) error
 
 func (b *EventBus) Subscribe(ctx context.Context, topic, queueName string, handler Handler, opts Options) error {
+	b.subs = append(b.subs, subscription{topic, queueName})
+
 	// Create a channel for distributing work
 	jobs := make(chan Event, opts.Concurrency)
 

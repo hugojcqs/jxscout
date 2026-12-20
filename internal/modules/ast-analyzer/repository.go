@@ -2,12 +2,9 @@ package astanalyzer
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
-	"errors"
-	"time"
+	"slices"
 
-	"github.com/herraristotle/jxscout/internal/core/common"
 	"github.com/herraristotle/jxscout/internal/core/errutil"
 	"github.com/jmoiron/sqlx"
 )
@@ -17,33 +14,11 @@ const (
 	AssetTypeReversedSourcemap = "reversed_sourcemap"
 )
 
-type astAnalysis struct {
-	ID              int64      `db:"id"`
-	AssetType       string     `db:"asset_type"`
-	AssetID         int64      `db:"asset_id"`
-	AssetPath       string     `db:"asset_path"`
-	AnalyzerVersion int64      `db:"analyzer_version"`
-	Results         string     `db:"results"` // stores raw array of matches
-	CreatedAt       time.Time  `db:"created_at"`
-	UpdatedAt       time.Time  `db:"updated_at"`
-	DeletedAt       *time.Time `db:"deleted_at"`
-}
-
-func (a *astAnalysis) GetMatches() ([]AnalyzerMatch, error) {
-	var matches []AnalyzerMatch
-	if err := json.Unmarshal([]byte(a.Results), &matches); err != nil {
-		return nil, errutil.Wrap(err, "failed to unmarshal analysis result")
-	}
-
-	return matches, nil
-}
-
+// asset is a file to analyse: a saved script, or a source reversed from a map.
 type asset struct {
-	ID           int64  `db:"id"`
-	Path         string `db:"fs_path"`
-	AssetType    string `db:"asset_type"`
-	IsBeautified bool   `db:"is_beautified"`
-	ContentType  string `db:"content_type"`
+	ID        int64
+	Path      string
+	AssetType string
 }
 
 type astAnalyzerRepository struct {
@@ -51,20 +26,10 @@ type astAnalyzerRepository struct {
 }
 
 func newAstAnalyzerRepository(db *sqlx.DB) (*astAnalyzerRepository, error) {
-	repo := &astAnalyzerRepository{
-		db: db,
-	}
-
-	if err := repo.initializeTable(); err != nil {
-		return nil, err
-	}
-
-	return repo, nil
-}
-
-func (r *astAnalyzerRepository) initializeTable() error {
-	_, err := r.db.Exec(
-		`
+	// ast_analysis_results says which files were analysed and by which version.
+	// Its results column held every match of a file as one JSON text; they are
+	// rows of matches now, and the column stays for databases made before.
+	_, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS ast_analysis_results (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			asset_id INTEGER NOT NULL,
@@ -76,92 +41,95 @@ func (r *astAnalyzerRepository) initializeTable() error {
 			updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 			deleted_at TIMESTAMP,
 			UNIQUE(asset_id, asset_type)
-		)
-		`,
-	)
+		);
+
+		CREATE TABLE IF NOT EXISTS matches (
+			id INTEGER PRIMARY KEY,
+			asset_id INTEGER NOT NULL,
+			asset_type TEXT NOT NULL,
+			host TEXT NOT NULL,
+			file TEXT NOT NULL, -- relative to the project's working directory
+			analyzer TEXT NOT NULL,
+			value TEXT NOT NULL,
+			line INTEGER NOT NULL, -- 1-based
+			col INTEGER NOT NULL, -- 0-based
+			tags TEXT NOT NULL, -- JSON array of names
+			extra TEXT -- JSON object, analyzer specific
+		);
+
+		CREATE INDEX IF NOT EXISTS idx_matches_asset ON matches(asset_id, asset_type);
+		CREATE INDEX IF NOT EXISTS idx_matches_analyzer ON matches(analyzer, host);
+		CREATE INDEX IF NOT EXISTS idx_matches_file ON matches(file, line);
+	`)
 	if err != nil {
-		return errutil.Wrap(err, "failed to create ast_analysis_results table schema")
+		return nil, errutil.Wrap(err, "failed to create the analysis tables")
 	}
 
-	return nil
+	return &astAnalyzerRepository{db: db}, nil
 }
 
-func (r *astAnalyzerRepository) createAnalysis(ctx context.Context, analysis astAnalysis) error {
-	query := `
+func (r *astAnalyzerRepository) isAnalysed(ctx context.Context, asset asset) (bool, error) {
+	var n int
+	err := r.db.GetContext(ctx, &n,
+		`SELECT COUNT(*) FROM ast_analysis_results
+		 WHERE asset_id = ? AND asset_type = ? AND analyzer_version = ? AND deleted_at IS NULL`,
+		asset.ID, asset.AssetType, analyzerVersion)
+	return n > 0, err
+}
+
+// saveAnalysis replaces the file's matches in one transaction, so a reader
+// never sees half of an analysis and a second run leaves no duplicate.
+func (r *astAnalyzerRepository) saveAnalysis(ctx context.Context, asset asset, file, host string, matches []AnalyzerMatch) error {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO ast_analysis_results (asset_id, asset_type, asset_path, analyzer_version, results)
-		VALUES (?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, '')
 		ON CONFLICT(asset_id, asset_type) DO UPDATE SET
+			asset_path = excluded.asset_path,
 			analyzer_version = excluded.analyzer_version,
-			results = excluded.results,
-			updated_at = CURRENT_TIMESTAMP	
-	`
-	_, err := r.db.ExecContext(ctx, query, analysis.AssetID, analysis.AssetType, analysis.AssetPath, analysis.AnalyzerVersion, analysis.Results)
+			results = '',
+			updated_at = CURRENT_TIMESTAMP`,
+		asset.ID, asset.AssetType, asset.Path, analyzerVersion)
 	if err != nil {
-		return errutil.Wrap(err, "failed to create ast analysis")
+		return err
 	}
-	return nil
-}
 
-func (r *astAnalyzerRepository) getAssetByPath(ctx context.Context, filePath string) (*asset, error) {
-	filePath = common.NormalizePathForDBCheck(filePath)
-
-	query := `
-		SELECT id, fs_path, asset_type, content_type, is_beautified
-		FROM (
-			SELECT id, fs_path, 'asset' as asset_type, content_type, is_beautified
-			FROM assets
-			WHERE fs_path = ? AND content_type = 'JS'
-			UNION
-			SELECT id, path as fs_path, 'reversed_sourcemap' as asset_type, 'reversed_sourcemap' as content_type, true as is_beautified
-			FROM reversed_sourcemaps
-			WHERE path = ?
-		)
-		LIMIT 1
-	`
-
-	var a asset
-	err := r.db.GetContext(ctx, &a, query, filePath, filePath)
-	if err == sql.ErrNoRows {
-		return nil, nil
+	if _, err := tx.ExecContext(ctx, `DELETE FROM matches WHERE asset_id = ? AND asset_type = ?`, asset.ID, asset.AssetType); err != nil {
+		return err
 	}
+
+	insert, err := tx.PrepareContext(ctx, `
+		INSERT INTO matches (asset_id, asset_type, host, file, analyzer, value, line, col, tags, extra)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
-		return nil, errutil.Wrap(err, "failed to get asset by path")
+		return err
 	}
+	defer insert.Close()
 
-	return &a, nil
-}
-
-func (r *astAnalyzerRepository) getASTAnalysisByAssetID(ctx context.Context, assetID int64, assetType string) (astAnalysis, bool, error) {
-	query := `
-		SELECT *
-		FROM ast_analysis_results
-		WHERE asset_id = ? AND asset_type = ? AND deleted_at IS NULL
-	`
-
-	var analysis astAnalysis
-	if err := r.db.GetContext(ctx, &analysis, query, assetID, assetType); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return astAnalysis{}, false, nil
+	for _, m := range matches {
+		tags := make([]string, 0, len(m.Tags))
+		for tag := range m.Tags {
+			tags = append(tags, tag)
 		}
-		return astAnalysis{}, false, errutil.Wrap(err, "failed to get ast analysis by asset ID")
+		slices.Sort(tags)
+		tagsJSON, _ := json.Marshal(tags)
+
+		var extra *string
+		if len(m.Extra) > 0 && string(m.Extra) != "null" {
+			s := string(m.Extra)
+			extra = &s
+		}
+
+		_, err := insert.ExecContext(ctx, asset.ID, asset.AssetType, host, file, m.AnalyzerName, m.Value, m.Start.Line, m.Start.Column, string(tagsJSON), extra)
+		if err != nil {
+			return err
+		}
 	}
 
-	return analysis, true, nil
-}
-
-// getAllASTAnalyses returns all non-deleted analysis results (project-wide view).
-func (r *astAnalyzerRepository) getAllASTAnalyses(ctx context.Context) ([]astAnalysis, error) {
-	query := `
-		SELECT *
-		FROM ast_analysis_results
-		WHERE deleted_at IS NULL
-		ORDER BY asset_path
-	`
-
-	var analyses []astAnalysis
-	if err := r.db.SelectContext(ctx, &analyses, query); err != nil {
-		return nil, errutil.Wrap(err, "failed to get all ast analyses")
-	}
-
-	return analyses, nil
+	return tx.Commit()
 }

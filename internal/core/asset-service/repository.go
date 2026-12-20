@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/herraristotle/jxscout/internal/core/errutil"
-	"github.com/herraristotle/jxscout/pkg/constants"
 
 	"github.com/jmoiron/sqlx"
 	_ "github.com/mattn/go-sqlite3"
@@ -18,13 +17,6 @@ type queryer interface {
 	sqlx.PreparerContext
 	sqlx.ExecerContext
 	sqlx.QueryerContext
-}
-
-type GetAssetsParams struct {
-	ProjectName string
-	SearchTerm  string
-	Page        int
-	PageSize    int
 }
 
 type DBAsset struct {
@@ -47,8 +39,6 @@ type DBAsset struct {
 	UnpackedFrom      *int64    `db:"unpacked_from"`
 	ScreenshotPath    *string   `db:"screenshot_path"`
 	Parent            *DBAsset
-
-	Children []DBAsset
 }
 
 type AssetRelationship struct {
@@ -423,74 +413,6 @@ func SaveAssetRelationship(ctx context.Context, db queryer, asset DBAsset) error
 	return nil
 }
 
-func GetAssetsByProjectName(ctx context.Context, db queryer, projectName string) ([]DBAsset, error) {
-	query := `
-	WITH RECURSIVE asset_tree AS (
-		SELECT 
-			a.id, a.url, a.content_hash, a.content_type, a.fs_path, a.project, NULL AS parent_id
-		FROM assets a
-		WHERE a.project = ?
-		
-		UNION ALL
-		
-		SELECT 
-			child.id, child.url, child.content_hash, child.content_type, child.fs_path, child.project, rel.parent_id
-		FROM assets child
-		JOIN asset_relationships rel ON child.id = rel.child_id
-		JOIN asset_tree parent ON parent.id = rel.parent_id
-	)
-	SELECT * FROM asset_tree ORDER BY parent_id, id;
-	`
-
-	rows, err := db.QueryxContext(ctx, query, projectName)
-	if err != nil {
-		return nil, errutil.Wrap(err, "failed to query asset tree")
-	}
-	defer rows.Close()
-
-	assetMap := make(map[int64]*DBAsset)
-	var rootAssets []*DBAsset
-
-	for rows.Next() {
-		var asset DBAsset
-		var parentID sql.NullInt64
-
-		if err := rows.Scan(&asset.ID, &asset.URL, &asset.ContentHash, &asset.ContentType, &asset.FileSystemPath, &asset.Project, &parentID); err != nil {
-			return nil, errutil.Wrap(err, "failed to scan row")
-		}
-
-		// Add asset to the map
-		asset.Children = []DBAsset{}
-		assetMap[asset.ID] = &asset
-
-		// Add to tree structure
-		if parentID.Valid {
-			if parent, exists := assetMap[parentID.Int64]; exists {
-				parent.Children = append(parent.Children, asset)
-			} else {
-				return nil, errutil.Wrapf(err, "parent asset %d not found", parentID.Int64)
-			}
-		} else {
-			rootAssets = append(rootAssets, &asset)
-		}
-	}
-
-	// Check for errors after iteration
-	if err := rows.Err(); err != nil {
-		return nil, errutil.Wrap(err, "error iterating rows")
-	}
-
-	assetsReturn := []DBAsset{}
-
-	for _, asset := range rootAssets {
-		if len(asset.Children) != 0 {
-			assetsReturn = append(assetsReturn, *asset)
-		}
-	}
-
-	return assetsReturn, nil
-}
-
 func GetAssetByURLAndProjectName(ctx context.Context, db queryer, url string, projectName string) (DBAsset, bool, error) {
 	query := `
 		SELECT *
@@ -508,152 +430,6 @@ func GetAssetByURLAndProjectName(ctx context.Context, db queryer, url string, pr
 	}
 
 	return asset, true, nil
-}
-
-func GetAssets(ctx context.Context, db queryer, params GetAssetsParams) ([]DBAsset, int, error) {
-	// Build the base query
-	baseQuery := "FROM assets WHERE (project = ?"
-	args := []interface{}{params.ProjectName}
-
-	if params.ProjectName == constants.DefaultProjectName {
-		baseQuery += " OR project = '')"
-	} else {
-		baseQuery += ")"
-	}
-
-	baseQuery += " AND url NOT LIKE '%inline.js'"
-
-	// Add search condition if search term is provided
-	if params.SearchTerm != "" {
-		baseQuery += " AND url LIKE ?"
-		args = append(args, "%"+params.SearchTerm+"%")
-	}
-
-	// Get total count
-	var total int
-	countQuery := "SELECT COUNT(*) " + baseQuery
-	err := sqlx.GetContext(ctx, db, &total, countQuery, args...)
-	if err != nil {
-		return nil, 0, errutil.Wrap(err, "failed to get total count")
-	}
-
-	// Calculate offset
-	offset := (params.Page - 1) * params.PageSize
-
-	// Get paginated assets
-	query := `
-		SELECT id, url, content_hash, content_type, fs_path, project, request_headers, created_at, updated_at
-		` + baseQuery + `
-		ORDER BY created_at DESC
-		LIMIT ? OFFSET ?
-	`
-	args = append(args, params.PageSize, offset)
-
-	var assets []DBAsset
-	err = sqlx.SelectContext(ctx, db, &assets, query, args...)
-	if err != nil {
-		return nil, 0, errutil.Wrap(err, "failed to get assets")
-	}
-
-	return assets, total, nil
-}
-
-func GetAssetsThatLoad(ctx context.Context, db queryer, url string, projectName string, params GetAssetsParams) ([]DBAsset, int, error) {
-	// First get the target asset
-	targetAsset, exists, err := GetAssetByURLAndProjectName(ctx, db, url, projectName)
-	if err != nil {
-		return nil, 0, errutil.Wrap(err, "failed to get target asset")
-	}
-	if !exists {
-		return nil, 0, errutil.Wrap(errors.New("asset not found"), "failed to get target asset")
-	}
-
-	// Get total count
-	var total int
-	countQuery := `
-		SELECT COUNT(*) FROM assets a
-		JOIN asset_relationships ar ON a.id = ar.parent_id
-		WHERE ar.child_id = ?
-	`
-	err = sqlx.GetContext(ctx, db, &total, countQuery, targetAsset.ID)
-	if err != nil {
-		return nil, 0, errutil.Wrap(err, "failed to get total count")
-	}
-
-	// Calculate offset
-	offset := (params.Page - 1) * params.PageSize
-
-	// Get paginated assets
-	var assets []DBAsset
-	err = sqlx.SelectContext(ctx, db, &assets, `
-		SELECT a.* FROM assets a
-		JOIN asset_relationships ar ON a.id = ar.parent_id
-		WHERE ar.child_id = ?
-		ORDER BY a.created_at DESC
-		LIMIT ? OFFSET ?
-	`, targetAsset.ID, params.PageSize, offset)
-	if err != nil {
-		return nil, 0, errutil.Wrap(err, "failed to get assets that load target")
-	}
-
-	return assets, total, nil
-}
-
-func GetAssetsLoadedBy(ctx context.Context, db queryer, url string, projectName string, params GetAssetsParams) ([]DBAsset, int, error) {
-	// First get the target asset
-	targetAsset, exists, err := GetAssetByURLAndProjectName(ctx, db, url, projectName)
-	if err != nil {
-		return nil, 0, errutil.Wrap(err, "failed to get target asset")
-	}
-	if !exists {
-		return nil, 0, errutil.Wrap(errors.New("asset not found"), "failed to get target asset")
-	}
-
-	// Get total count
-	var total int
-	countQuery := `
-		SELECT COUNT(*) FROM assets a
-		JOIN asset_relationships ar ON a.id = ar.child_id
-		WHERE ar.parent_id = ?
-	`
-	err = sqlx.GetContext(ctx, db, &total, countQuery, targetAsset.ID)
-	if err != nil {
-		return nil, 0, errutil.Wrap(err, "failed to get total count")
-	}
-
-	// Calculate offset
-	offset := (params.Page - 1) * params.PageSize
-
-	// Get paginated assets
-	var assets []DBAsset
-	err = sqlx.SelectContext(ctx, db, &assets, `
-		SELECT a.* FROM assets a
-		JOIN asset_relationships ar ON a.id = ar.child_id
-		WHERE ar.parent_id = ?
-		ORDER BY a.created_at DESC
-		LIMIT ? OFFSET ?
-	`, targetAsset.ID, params.PageSize, offset)
-	if err != nil {
-		return nil, 0, errutil.Wrap(err, "failed to get assets loaded by target")
-	}
-
-	return assets, total, nil
-}
-
-func OverrideExists(ctx context.Context, db queryer, assetID int64) (bool, error) {
-	query := `
-		SELECT COUNT(*) 
-		FROM overrides
-		WHERE asset_id = ? AND deleted_at IS NULL
-	`
-
-	var count int
-	err := sqlx.GetContext(ctx, db, &count, query, assetID)
-	if err != nil {
-		return false, errutil.Wrap(err, "failed to check if override exists")
-	}
-
-	return count > 0, nil
 }
 
 func GetAssetByID(ctx context.Context, db queryer, id int64) (DBAsset, error) {

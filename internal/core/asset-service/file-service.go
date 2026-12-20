@@ -2,6 +2,7 @@ package assetservice
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/url"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/herraristotle/jxscout/internal/core/common"
 	"github.com/herraristotle/jxscout/internal/core/errutil"
 )
 
@@ -28,7 +30,6 @@ type SaveFileRequest struct {
 
 type FileService interface {
 	SaveInSubfolder(ctx context.Context, subfolder string, req SaveFileRequest) (string, error)
-	UpdateWorkingDirectory(newPath string)
 	FileExists(pathURL string, subfolder string) (bool, error)
 }
 
@@ -81,6 +82,8 @@ func (s *fileServiceImpl) urlToPath(pathURL string, filePath []string) (string, 
 		return "", errutil.Wrap(err, "failed to parse url")
 	}
 
+	root := filepath.Join(filePath...)
+
 	filePath = append(filePath, parsedURL.Host)
 
 	path := parsedURL.Path
@@ -98,6 +101,11 @@ func (s *fileServiceImpl) urlToPath(pathURL string, filePath []string) (string, 
 	}
 
 	targetPath = filepath.Clean(targetPath)
+
+	// The URL is the target's and its path is decoded: "/..%2f..%2fx" climbs out of the folder.
+	if !common.Within(root, targetPath) {
+		return "", fmt.Errorf("url %q maps outside %s", pathURL, root)
+	}
 
 	return targetPath, nil
 }
@@ -140,8 +148,4 @@ func (s *fileServiceImpl) SimpleSave(filePath string, content *string) (string, 
 	}
 
 	return filePath, nil
-}
-
-func (s *fileServiceImpl) UpdateWorkingDirectory(path string) {
-	s.workingDirectory = path
 }

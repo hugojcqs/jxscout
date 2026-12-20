@@ -1,10 +1,8 @@
 package beautifier
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"os/exec"
 	"time"
 
@@ -13,7 +11,6 @@ import (
 	"github.com/herraristotle/jxscout/internal/core/dbeventbus"
 	"github.com/herraristotle/jxscout/internal/core/errutil"
 	jxscouttypes "github.com/herraristotle/jxscout/pkg/types"
-	"github.com/jmoiron/sqlx"
 )
 
 type beautifierModule struct {
@@ -30,14 +27,7 @@ func NewBeautifier(concurrency int) *beautifierModule {
 func (m *beautifierModule) Initialize(sdk *jxscouttypes.ModuleSDK) error {
 	m.sdk = sdk
 
-	go func() {
-		err := m.subscribeAssetSavedEvent()
-		if err != nil {
-			m.sdk.Logger.Error("failed to subscribe to asset saved topic", "err", err)
-		}
-	}()
-
-	return nil
+	return m.subscribeAssetSavedEvent()
 }
 
 var validBeautifierContentTypes = map[common.ContentType]bool{
@@ -83,13 +73,11 @@ func (m *beautifierModule) handleAssetSavedEvent(ctx context.Context, asset asse
 		return nil
 	}
 
-	err := beautify(asset.Path, asset.ContentType)
+	// A file prettier cannot format is still analysed as it came: the parsers differ, and one failure must not hide the file.
+	err := beautify(ctx, asset.Path, asset.ContentType)
 	if err != nil {
-		return errutil.Wrap(err, "failed to beautify asset")
-	}
-
-	err = assetservice.UpdateAssetIsBeautified(ctx, m.sdk.Database, asset.ID, true)
-	if err != nil {
+		m.sdk.Logger.Warn("left as received, prettier failed", "asset_url", asset.URL, "err", err)
+	} else if err := assetservice.UpdateAssetIsBeautified(ctx, m.sdk.Database, asset.ID, true); err != nil {
 		return errutil.Wrap(err, "failed to update asset is beautified")
 	}
 
@@ -104,39 +92,12 @@ func (m *beautifierModule) handleAssetSavedEvent(ctx context.Context, asset asse
 	return nil
 }
 
-func BeautifyAsset(ctx context.Context, assetID int64, filePath string, contentType common.ContentType, db *sqlx.DB) error {
-	err := beautify(filePath, contentType)
-	if err != nil {
-		return errutil.Wrap(err, "failed to beautify asset")
-	}
-
-	err = assetservice.UpdateAssetIsBeautified(ctx, db, assetID, true)
-	if err != nil {
-		return errutil.Wrap(err, "failed to update asset is beautified")
-	}
-
-	return nil
-}
-
-func beautify(filePath string, contentType common.ContentType) error {
+func beautify(ctx context.Context, filePath string, contentType common.ContentType) error {
 	parser := "babel"
 	if contentType == common.ContentTypeHTML {
 		parser = "html"
 	}
 
-	cmd := exec.Command("prettier", filePath, "--write", fmt.Sprintf("--parser=%s", parser))
-
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-
-	if err := cmd.Start(); err != nil {
-		return errutil.Wrap(err, "error starting command")
-	}
-
-	err := cmd.Wait()
-	if err != nil {
-		return errutil.Wrapf(err, "error waiting for command: %s", stderr.String())
-	}
-
-	return nil
+	_, err := exec.CommandContext(ctx, "prettier", filePath, "--write", "--parser="+parser).Output()
+	return common.ExecError(err)
 }

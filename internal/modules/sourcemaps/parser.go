@@ -12,7 +12,9 @@ import (
 	"strconv"
 	"strings"
 
+	assetfetcher "github.com/herraristotle/jxscout/internal/core/asset-fetcher"
 	assetservice "github.com/herraristotle/jxscout/internal/core/asset-service"
+	"github.com/herraristotle/jxscout/internal/core/common"
 	"github.com/herraristotle/jxscout/internal/core/dbeventbus"
 	"github.com/herraristotle/jxscout/internal/core/errutil"
 	jxscouttypes "github.com/herraristotle/jxscout/pkg/types"
@@ -41,6 +43,9 @@ func parseSourceMap(sourceMapContent []byte) (sourceMap, error) {
 	return sm, nil
 }
 
+// The line form and the block form: /*# sourceMappingURL=x */ is valid, and some bundlers write it.
+var sourceMappingURL = regexp.MustCompile(`(?://|/\*)[@#] sourceMappingURL=([^\s*]+)`)
+
 type sourceMapURLGetter func(ctx context.Context, asset assetservice.Asset, sdk *jxscouttypes.ModuleSDK) (string, error)
 
 type namedSourceMapURLGetter struct {
@@ -64,8 +69,7 @@ func getSourceMapForAsset(ctx context.Context, asset assetservice.Asset, sdk *jx
 					return "", errutil.Wrap(err, "failed to read asset")
 				}
 
-				re := regexp.MustCompile(`\/\/[@#] sourceMappingURL=(.*)`)
-				match := re.FindAllSubmatch(body, -1)
+				match := sourceMappingURL.FindAllSubmatch(body, -1)
 
 				if len(match) == 0 {
 					return "", errors.New("no sourceMappingURL comment found")
@@ -79,24 +83,6 @@ func getSourceMapForAsset(ctx context.Context, asset assetservice.Asset, sdk *jx
 			name: "url_dot_map",
 			getter: func(ctx context.Context, asset assetservice.Asset, sdk *jxscouttypes.ModuleSDK) (string, error) {
 				return fmt.Sprintf("%s.map", asset.URL), nil
-			},
-		},
-		{
-			name: "sourcemap_header",
-			getter: func(ctx context.Context, asset assetservice.Asset, sdk *jxscouttypes.ModuleSDK) (string, error) {
-				if url := asset.RequestHeaders["SourceMap"]; url != "" {
-					return url, nil
-				}
-				return "", errors.New("no SourceMap header found")
-			},
-		},
-		{
-			name: "x_sourcemap_header",
-			getter: func(ctx context.Context, asset assetservice.Asset, sdk *jxscouttypes.ModuleSDK) (string, error) {
-				if url := asset.RequestHeaders["X-SourceMap"]; url != "" {
-					return url, nil
-				}
-				return "", errors.New("no X-SourceMap header found")
 			},
 		},
 	}
@@ -146,7 +132,11 @@ func getSourceMapForAsset(ctx context.Context, asset assetservice.Asset, sdk *jx
 			return sm, true, nil
 		}
 
-		res, ok, err := sdk.AssetFetcher.RateLimitedGet(ctx, sourceMapParsedURL.String(), asset.RequestHeaders)
+		res, ok, err := sdk.AssetFetcher.RateLimitedGet(ctx, sourceMapParsedURL.String(),
+			common.SameHostHeaders(asset.URL, sourceMapParsedURL.String(), asset.RequestHeaders))
+		if errors.Is(err, assetfetcher.ErrOutOfScope) {
+			continue // a map on another host is not ours to fetch; the next getter may stay on this one
+		}
 		if err != nil {
 			return sourceMap{}, false, dbeventbus.NewRetriableError(errutil.Wrap(err, "failed to fetch source map"))
 		}

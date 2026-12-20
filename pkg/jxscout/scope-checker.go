@@ -1,55 +1,44 @@
 package jxscout
 
 import (
-	"log/slog"
-	"regexp"
-
-	"github.com/herraristotle/jxscout/internal/core/common"
-	jxscouttypes "github.com/herraristotle/jxscout/pkg/types"
+	"fmt"
+	"net/url"
+	"path"
+	"strings"
 )
 
-type scopeChecker struct {
-	scope []string
-	log   *slog.Logger
-}
+// scope is the host patterns a project may fetch from. It has no default:
+// with no pattern nothing is in scope, since a page names scripts on any host.
+type scope []string
 
-func newScopeChecker(scope []string, log *slog.Logger) jxscouttypes.Scope {
-	return &scopeChecker{
-		scope: scope,
-		log:   log,
-	}
-}
-
-func (s *scopeChecker) IsInScope(url string) bool {
-	if len(s.scope) == 0 {
-		return true
-	}
-
-	normalizedURL := common.NormalizeURL(url)
-
-	for _, regex := range s.scope {
-		match, err := regexp.Match(regex, []byte(normalizedURL))
-		if err != nil {
-			s.log.Error("failed to match regex", "regex", regex, "url", normalizedURL, "err", err)
-			return false
+func newScope(patterns []string) (scope, error) {
+	s := scope{}
+	for _, p := range patterns {
+		p = strings.ToLower(strings.TrimSpace(p))
+		if p == "" {
+			continue
 		}
+		if _, err := path.Match(p, ""); err != nil || strings.ContainsAny(p, "/:") {
+			return nil, fmt.Errorf("scope %q is not a host pattern: give app.example.com or *.example.com", p)
+		}
+		s = append(s, p)
+	}
+	return s, nil
+}
 
-		if match {
+// IsInScope matches the URL's host alone. A pattern over the whole URL, as
+// *example.com*, also passes https://evil.test/example.com.
+func (s scope) IsInScope(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	for _, p := range s {
+		// A host holds no "/", so path.Match's * is a plain wildcard here.
+		if ok, _ := path.Match(p, host); ok {
 			return true
 		}
-
-		s.log.Debug("request didn't match regex", "regex", regex, "url", normalizedURL)
 	}
-
 	return false
-}
-
-func initializeScope(patterns []string) []string {
-	scopeRegex := []string{}
-
-	for _, url := range patterns {
-		scopeRegex = append(scopeRegex, wildCardToRegexp(url))
-	}
-
-	return scopeRegex
 }
