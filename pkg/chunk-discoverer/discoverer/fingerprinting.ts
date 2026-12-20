@@ -67,27 +67,29 @@ const findChunkLoadingFunction = (
         .getFunctionParent()
         ?.getFunctionParent(); // assuming the target function is the parent of the error handling function
 
+      // A literal that does not fit is passed over, not the end of the search:
+      // a bundle can hold the string twice, and only one is the loader's.
       if (
         !is.assignmentExpression(func?.getOpposite()?.parentPath) &&
         !is.variableDeclarator(func?.parentPath)
       ) {
-        return this.stop();
+        return;
       }
 
       if (!func) {
-        return this.stop();
+        return;
       }
 
       const funcParams = func.get("params");
 
       // the function should have at least one param (chunkID)
       if (funcParams.length < 1) {
-        return this.stop();
+        return;
       }
 
       const chunkIdParam = funcParams[0];
       if (!is.identifier(chunkIdParam)) {
-        return this.stop();
+        return;
       }
 
       context = {

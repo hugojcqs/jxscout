@@ -9,7 +9,7 @@ func Wrap(err error, message string) error {
 		return nil
 	}
 
-	return fmt.Errorf("%s: %s", message, err.Error())
+	return fmt.Errorf("%s: %w", message, err)
 }
 
 func Wrapf(err error, message string, args ...any) error {
@@ -17,5 +17,5 @@ func Wrapf(err error, message string, args ...any) error {
 		return nil
 	}
 
-	return fmt.Errorf("%s: %s", fmt.Sprintf(message, args...), err.Error())
+	return fmt.Errorf("%s: %w", fmt.Sprintf(message, args...), err)
 }

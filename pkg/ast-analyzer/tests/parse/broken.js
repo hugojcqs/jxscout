@@ -1,0 +1,2 @@
+fetch("/api/before");
+function (

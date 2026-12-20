@@ -12,27 +12,38 @@ import {
 } from "./fingerprinting";
 import { getChunkFunctionCode } from "./transformer";
 
+export interface ParsedBundle {
+  code: string;
+  ast: Program;
+  sourceType: "module" | "script";
+}
+
+export const parseBundle = (code: string): ParsedBundle => {
+  try {
+    const ast = parse(code, { ecmaVersion: "latest", sourceType: "module" });
+    return { code, ast, sourceType: "module" };
+  } catch (err) {
+    const ast = parse(code, { ecmaVersion: "latest", sourceType: "script" });
+    return { code, ast, sourceType: "script" };
+  }
+};
+
 export const discoverChunks = (
   code: string,
   bruteforceLimit: number,
   discoverGoogleLazyChunks?: boolean
+): string[] =>
+  discoverBundleChunks(
+    parseBundle(code),
+    bruteforceLimit,
+    discoverGoogleLazyChunks
+  );
+
+export const discoverBundleChunks = (
+  { code, ast, sourceType }: ParsedBundle,
+  bruteforceLimit: number,
+  discoverGoogleLazyChunks?: boolean
 ): string[] => {
-  let sourceType: "module" | "script" = "script";
-  let ast: Program;
-
-  try {
-    ast = parse(code, {
-      ecmaVersion: "latest",
-      sourceType: "module",
-    });
-    sourceType = "module";
-  } catch (err) {
-    ast = parse(code, {
-      ecmaVersion: "latest",
-      sourceType: "script",
-    });
-  }
-
   // Cheap string pre-checks: a full estree traverse costs seconds on multi-MB
   // bundles, so skip fingerprint passes whose marker is not in the source.
   // Turbopack discovery (highest priority)

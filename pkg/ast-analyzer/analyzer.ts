@@ -37,30 +37,48 @@ import {
 import { originReadAnalyzerBuilder } from "./tree-analyzers/origin-reader";
 import { debugFlagsAnalyzerBuilder } from "./tree-analyzers/debug-flags";
 
-export function parseFile(filePath: string): AnalyzerParams {
+/**
+ * Parses a file as what it most likely is, then as the rest. The parser does
+ * not throw on a syntax error, it returns a partial tree: JavaScript read as
+ * TypeScript loses `a < b > (c)`, and a script read as a module loses `with`
+ * and `await` used as a name. The first parse without an error wins; with
+ * none, the one with the fewest, and `errors` says the tree is partial.
+ */
+export function parseFile(
+  filePath: string
+): AnalyzerParams & { errors: ParseResult["errors"] } {
   const fileContent = fs.readFileSync(filePath, "utf-8");
 
-  let extension: "jsx" | "tsx" = "jsx";
-  if (!["ts"].includes(extension)) {
-    extension = "tsx";
+  const langs = /\.[mc]?tsx?$/.test(filePath)
+    ? (["ts", "tsx"] as const)
+    : (["jsx", "tsx"] as const);
+
+  let best: ParseResult | undefined;
+  for (const lang of langs) {
+    for (const sourceType of ["module", "script"] as const) {
+      const parsed = parseSync(filePath, fileContent, {
+        sourceType,
+        astType: "ts",
+        lang,
+      });
+      if (!best || parsed.errors.length < best.errors.length) {
+        best = parsed;
+      }
+      if (parsed.errors.length === 0) {
+        break;
+      }
+    }
+    if (best?.errors.length === 0) {
+      break;
+    }
   }
 
-  let parsed: ParseResult;
-  try {
-    parsed = parseSync(filePath, fileContent, {
-      sourceType: "module",
-      astType: "ts",
-      lang: extension,
-    });
-  } catch (error) {
-    parsed = parseSync(filePath, fileContent, {
-      sourceType: "module",
-      astType: "ts",
-      lang: extension,
-    });
-  }
-
-  return { ast: parsed.program, source: fileContent, filePath };
+  return {
+    ast: best!.program,
+    source: fileContent,
+    filePath,
+    errors: best!.errors,
+  };
 }
 
 export type AnalyzerType =
@@ -128,6 +146,26 @@ export function analyzeFile(
 
   const results: AnalyzerMatch[] = [];
   const args = parseFile(filePath);
+
+  // A file that did not parse cleanly has matches missing: said as a match, so a reader of the matches sees it.
+  if (args.errors.length > 0) {
+    const offset = args.errors[0].labels[0]?.start ?? 0;
+    const before = args.source.slice(0, offset).split("\n");
+    const position = {
+      line: before.length,
+      column: before[before.length - 1].length,
+      offset,
+    };
+    results.push({
+      filePath,
+      analyzerName: "parse-error",
+      value: args.errors[0].message,
+      start: position,
+      end: position,
+      tags: {},
+      extra: { errors: args.errors.length },
+    });
+  }
 
   // Every match carries the file's vendor/app/inline classification so
   // consumers (VSCode tree, MCP, agents) can filter first-party code

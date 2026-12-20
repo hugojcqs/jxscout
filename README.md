@@ -5,7 +5,7 @@ an agent over the Model Context Protocol.
 
 This branch is jxscout cut down to that one use. It has no proxy plugin, no
 terminal interface, no VS Code extension and no listening port: an MCP client
-starts `jxscout mcp`, and the agent drives it with six tools.
+starts `jxscout mcp`, and the agent drives it with seven tools.
 
 ## What it does
 
@@ -13,14 +13,35 @@ starts `jxscout mcp`, and the agent drives it with six tools.
 
 1. the scripts the page loads and its inline scripts are saved,
 2. each file is beautified with prettier,
-3. each script is searched for the chunks it can load and for its source map;
-   chunks go back to step 2, and a source map is reversed into its original
+3. each script is searched for the scripts it can load and for its source map;
+   those go back to step 2, and a source map is reversed into its original
    files,
 4. every script and every original file is analysed (paths, hosts, secrets,
    `postMessage`, sinks and more), one row per match with its file and line.
 
 The steps run in the background, from a queue kept in SQLite, so they survive a
 restart and `overview` can say how much is left.
+
+### Where scripts are found
+
+| Where | What |
+|---|---|
+| a page | `<script src>`, module preloads, inline scripts |
+| a bundler's chunk table | webpack, Vite, Next.js, Turbopack; Closure with `--google-lazy-chunks` |
+| a script's own code | `import()`, static `import` and `export from`, `new Worker`, `importScripts`, `serviceWorker.register`, a Workbox precache list |
+| a build manifest | `asset-manifest.json`, `ngsw.json` and `.vite/manifest.json`, tried beside each page and at the root |
+| a source map | the `sourceMappingURL` comment, the `SourceMap` response header, `<script>.map`; a source the map names without its content is asked for beside the map, 200 per map at most |
+
+Every URL found is written to one table with what became of it, and requested
+once. `fetches` reads that table: a chunk answered `http_403` needs a session,
+one answered `not_javascript` was a single-page app's index page, and so on.
+
+A query string after `.js` is taken for a cache buster and dropped, so a new
+build replaces the old file. Anywhere else it chooses the content
+(`load-scripts.php?load=a`) and each value is a file of its own.
+
+A file the parser could not read whole has a `parse-error` match on the line
+where it stopped: its other matches are incomplete.
 
 ## Requirements
 
@@ -76,6 +97,7 @@ The server speaks the handshake revisions of the protocol (`2024-11-05` to
 |---|---|
 | `overview` | the scope, the files by kind and host, the matches by analyzer, and what the pipeline still has to do |
 | `ingest` | fetch a URL in scope and what it loads, with optional request headers |
+| `fetches` | every URL jxscout was led to and its outcome, by outcome, source or URL |
 | `files` | the saved files: kind, host, the URL they came from, number of matches |
 | `matches` | what the analyzers found, by analyzer, host, file, value or tag; `unique` for one item per value |
 | `read` | lines of a saved file, numbered |
@@ -105,7 +127,7 @@ in `pkg/`, bundled into the three `.js` files the Go modules embed:
 make install   # bun install
 make build     # rebuild the embedded bundles after a change in pkg/
 go test ./...
-bun run vitest run
+bun run vitest run --pool=threads
 ```
 
 `go test ./internal/mcp` runs the whole pipeline against a local server when

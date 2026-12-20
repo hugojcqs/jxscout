@@ -44,6 +44,8 @@ export async function reverseSourcemap(mapPath: string, outputDir: string) {
       const contents = consumer.sourceContentFor(source, true);
 
       if (!contents) {
+        // Named without its content: the caller may ask the server for it.
+        console.log(`fetch:${source}`);
         continue;
       }
 

@@ -23,7 +23,6 @@ type AssetService interface {
 	// SaveAsset writes the asset and publishes TopicAssetSaved before it
 	// returns, so the work that follows is in the database to be counted.
 	SaveAsset(ctx context.Context, asset *Asset) error
-	GetAssetByURL(ctx context.Context, url string) (Asset, bool, error)
 	GetAssetByID(ctx context.Context, id int64) (Asset, error)
 }
 
@@ -250,21 +249,6 @@ func (s *assetService) mapRepoAssetToAsset(repoAsset DBAsset) Asset {
 		Path:           repoAsset.FileSystemPath,
 		RequestHeaders: requestHeaders,
 	}
-}
-
-func (s *assetService) GetAssetByURL(ctx context.Context, url string) (Asset, bool, error) {
-	cleanURL := common.NormalizeURL(url)
-
-	repoAsset, exists, err := GetAssetByURLAndProjectName(ctx, s.db, cleanURL, s.projectName)
-	if err != nil {
-		return Asset{}, false, errutil.Wrap(err, "failed to get asset from repo")
-	}
-
-	if !exists {
-		return Asset{}, false, nil
-	}
-
-	return s.mapRepoAssetToAsset(repoAsset), true, nil
 }
 
 func (s *assetService) GetAssetByID(ctx context.Context, id int64) (Asset, error) {

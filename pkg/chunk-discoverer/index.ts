@@ -1,8 +1,14 @@
 import * as fs from "fs";
-import { discoverChunks } from "./discoverer/discoverer";
+import { discoverBundleChunks, parseBundle } from "./discoverer/discoverer";
+import { discoverReferences } from "./discoverer/references";
 
-function parseArgs(): { path: string; bruteForceLimit: number } {
-  const [path, bruteForceLimitArg] = process.argv.slice(2);
+function parseArgs(): {
+  path: string;
+  bruteForceLimit: number;
+  googleLazyChunks: boolean;
+} {
+  const [path, bruteForceLimitArg, googleLazyChunksArg] =
+    process.argv.slice(2);
 
   if (!path || !bruteForceLimitArg) {
     throw new Error("Both path and brute force limit arguments are required.");
@@ -13,7 +19,11 @@ function parseArgs(): { path: string; bruteForceLimit: number } {
     throw new Error("Brute force limit must be a valid number.");
   }
 
-  return { path, bruteForceLimit };
+  return {
+    path,
+    bruteForceLimit,
+    googleLazyChunks: googleLazyChunksArg === "true",
+  };
 }
 
 function readFile(path: string): string {
@@ -21,13 +31,19 @@ function readFile(path: string): string {
 }
 
 try {
-  const { path, bruteForceLimit } = parseArgs();
+  const { path, bruteForceLimit, googleLazyChunks } = parseArgs();
 
   const code = readFile(path);
 
-  const chunks = discoverChunks(code, bruteForceLimit);
+  const bundle = parseBundle(code);
 
-  chunks.forEach((chunk) => console.log(chunk));
+  discoverBundleChunks(bundle, bruteForceLimit, googleLazyChunks).forEach(
+    (chunk) => console.log(chunk)
+  );
+  // Marked, since the caller resolves a reference and guesses where a chunk is.
+  discoverReferences(code, bundle.ast).forEach((reference) =>
+    console.log(`ref:${reference}`)
+  );
 
   process.exit(0);
 } catch (error) {

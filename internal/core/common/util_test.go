@@ -46,6 +46,13 @@ func TestDetectContentType(t *testing.T) {
 	assert.Equal(t, "", DetectContentType(&prose))
 }
 
+func TestScriptURL(t *testing.T) {
+	// A cache buster is dropped, a query that chooses the content is kept.
+	assert.Equal(t, "https://example.com/app.js", ScriptURL("https://example.com/app.js?v=2#f"))
+	assert.Equal(t, "https://example.com/load-scripts.php?load=a", ScriptURL("https://example.com/load-scripts.php?load=a#f"))
+	assert.Equal(t, "https://example.com/a", ScriptURL("https://example.com/a/"))
+}
+
 func TestNormalizeURL(t *testing.T) {
 	assert.Equal(t, "https://example.com/a", NormalizeURL("https://example.com/a/?q=1#f"))
 	assert.Equal(t, "https://example.com", NormalizeURL("https://example.com/"))

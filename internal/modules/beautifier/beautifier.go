@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os/exec"
+	"strings"
 	"time"
 
 	assetservice "github.com/herraristotle/jxscout/internal/core/asset-service"
@@ -96,6 +97,9 @@ func beautify(ctx context.Context, filePath string, contentType common.ContentTy
 	parser := "babel"
 	if contentType == common.ContentTypeHTML {
 		parser = "html"
+	} else if strings.HasSuffix(filePath, ".ts") || strings.HasSuffix(filePath, ".tsx") {
+		// An original file fetched from beside its source map.
+		parser = "babel-ts"
 	}
 
 	_, err := exec.CommandContext(ctx, "prettier", filePath, "--write", "--parser="+parser).Output()

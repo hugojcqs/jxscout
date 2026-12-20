@@ -147,8 +147,10 @@ func TestReadStaysInsideTheProject(t *testing.T) {
 }
 
 // TestPipeline runs the whole of it on a small site: a page, a script it
-// loads with a query string, a source map with a hostile source name, and an
-// inline script. It needs bun and prettier, as jxscout itself does.
+// loads with a query string, a source map with a hostile source name, an
+// inline script, and each way a script is found without being loaded: an
+// import(), a worker, a build manifest, a SourceMap header and a source the
+// map only names. It needs bun and prettier, as jxscout itself does.
 func TestPipeline(t *testing.T) {
 	for _, tool := range []string{"bun", "prettier"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -164,13 +166,44 @@ func TestPipeline(t *testing.T) {
 			return
 		}
 		fmt.Fprint(w, `<!DOCTYPE html><html><head><script src="/static/app.js?v=1"></script>
+<script src="/load.php?load=a"></script><script src="/load.php?load=b"></script>
+<script src="/static/gone.js"></script><script src="/static/terse.js"></script>
 <script src="https://cdn.other.test/lib.js"></script></head>
 <body><script>fetch("/api/from-inline");</script></body></html>`)
 	})
 	mux.HandleFunc("/static/app.js", func(w http.ResponseWriter, r *http.Request) {
 		cookies = append(cookies, r.Header.Get("Cookie"))
 		w.Header().Set("Content-Type", "application/javascript")
-		fmt.Fprint(w, "function load(){return fetch(\"/api/from-bundle\")}\n//# sourceMappingURL=app.js.map\n")
+		fmt.Fprint(w, "function load(){new Worker(\"/static/worker.js\");import(\"./lazy.js\");return fetch(\"/api/from-bundle\")}\n//# sourceMappingURL=app.js.map\n")
+	})
+	// The same path, two scripts: the query chooses.
+	mux.HandleFunc("/load.php", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "function load(){return fetch(\"/api/from-load-%s\")}\n", r.URL.Query().Get("load"))
+	})
+	// A single-page app's answer to a script that is gone: its index page, with 200.
+	mux.HandleFunc("/static/gone.js", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "<!DOCTYPE html><html><body>app</body></html>")
+	})
+	// Real, and nothing in it that a guess from the text takes for JavaScript.
+	mux.HandleFunc("/static/terse.js", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `self.__SSG_MANIFEST=new Set(["/api/from-terse"]);self.__SSG_MANIFEST_CB&&self.__SSG_MANIFEST_CB()`)
+	})
+	// Named by import() alone, its map by a header alone, its source by the map alone.
+	mux.HandleFunc("/static/lazy.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("SourceMap", "lazy.js.map")
+		fmt.Fprint(w, "function lazy(){return fetch(\"/api/from-lazy\")}\n")
+	})
+	mux.HandleFunc("/static/lazy.js.map", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"version": 3, "names": []string{}, "mappings": "AAAA", "sources": []string{"src/lazy.ts"}})
+	})
+	mux.HandleFunc("/static/src/lazy.ts", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "export const original: string = \"/api/from-original\";\n")
+	})
+	mux.HandleFunc("/asset-manifest.json", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"files": {"main.js": "/static/listed.js", "main.css": "/static/main.css"}}`)
+	})
+	mux.HandleFunc("/static/listed.js", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "function listed(){return fetch(\"/api/from-manifest\")}\n")
 	})
 	mux.HandleFunc("/static/app.js.map", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{
@@ -205,7 +238,7 @@ func TestPipeline(t *testing.T) {
 		for _, step := range overview["work"].([]any) {
 			waiting += int(step.(map[string]any)["waiting"].(float64))
 		}
-		if waiting == 0 && overview["files"].(map[string]any)["source"] != nil {
+		if waiting == 0 && overview["files"].(map[string]any)["source"] != nil && !strings.Contains(fmt.Sprint(overview["fetches"]), "queued") {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -217,7 +250,7 @@ func TestPipeline(t *testing.T) {
 	if failures := overview["last_failures"].([]any); len(failures) > 0 {
 		t.Errorf("events failed: %v", failures)
 	}
-	for kind, want := range map[string]float64{"html": 1, "js": 1, "inline": 1, "source": 1} {
+	for kind, want := range map[string]float64{"html": 1, "inline": 1, "source": 1} {
 		if got := overview["files"].(map[string]any)[kind]; got != want {
 			t.Errorf("want %v %s files, got %v", want, kind, got)
 		}
@@ -226,12 +259,36 @@ func TestPipeline(t *testing.T) {
 		t.Errorf("the script must be asked for with the page's session, got %q", cookies)
 	}
 
-	// One path from each of the three places a path can come from. A value is the source text, quotes included.
+	// One path from each place a path can come from. A value is the source text, quotes included.
 	paths := call(t, s, "matches", map[string]any{"value": "*/api/from-*", "unique": true})
 	found := fmt.Sprint(paths["items"])
-	for _, want := range []string{"/api/from-bundle", "/api/from-inline", "/api/from-source"} {
+	for _, want := range []string{
+		"/api/from-bundle", "/api/from-inline", "/api/from-source",
+		"/api/from-load-a", "/api/from-load-b", "/api/from-lazy", "/api/from-original", "/api/from-manifest",
+	} {
 		if !strings.Contains(found, want) {
 			t.Errorf("%s is missing from the matches: %s", want, found)
+		}
+	}
+
+	// What was named and not saved is listed with the reason.
+	outcomes := map[string]string{}
+	for _, f := range call(t, s, "fetches", map[string]any{"limit": 500})["items"].([]any) {
+		f := f.(map[string]any)
+		outcomes[strings.TrimPrefix(f["url"].(string), target.URL)] = f["outcome"].(string)
+	}
+	for url, want := range map[string]string{
+		"/static/app.js?v=1":            "saved",
+		"/static/worker.js":             "http_404",
+		"/static/gone.js":               "not_javascript",
+		"/static/terse.js":              "saved",
+		"/asset-manifest.json":          "parsed",
+		"/ngsw.json":                    "http_404",
+		"/static/main.css":              "",
+		"https://cdn.other.test/lib.js": "out_of_scope",
+	} {
+		if outcomes[url] != want {
+			t.Errorf("fetch of %s: want %q, got %q", url, want, outcomes[url])
 		}
 	}
 
@@ -242,7 +299,7 @@ func TestPipeline(t *testing.T) {
 		t.Errorf("%s line %v does not hold the match: %q", match["file"], match["line"], text)
 	}
 
-	hits := call(t, s, "search", map[string]any{"pattern": `from-(bundle|source)`, "kind": []string{"js", "source"}})
+	hits := call(t, s, "search", map[string]any{"pattern": `/api/from-(bundle|source)`, "kind": []string{"js", "source"}})
 	if hits["count"] != float64(2) {
 		t.Errorf("want 2 search hits, got %v", hits)
 	}

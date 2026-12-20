@@ -35,6 +35,29 @@ func NormalizeURL(rawURL string) string {
 	return parsedURL.String()
 }
 
+var scriptExtension = regexp.MustCompile(`\.[mc]?js$`)
+
+func HasScriptExtension(rawURL string) bool {
+	parsedURL, err := url.Parse(rawURL)
+	return err == nil && scriptExtension.MatchString(parsedURL.Path)
+}
+
+// ScriptURL is the key a script is saved under. After a script's extension a
+// query is a cache buster and is dropped, so a new build replaces the old
+// file. Anywhere else it chooses the content, as in load-scripts.php?load=a,
+// and is kept.
+func ScriptURL(rawURL string) string {
+	parsedURL, err := url.Parse(rawURL)
+	if err != nil || parsedURL.RawQuery == "" || scriptExtension.MatchString(parsedURL.Path) {
+		return NormalizeURL(rawURL)
+	}
+
+	parsedURL.Fragment = ""
+	parsedURL.RawFragment = ""
+
+	return parsedURL.String()
+}
+
 func NormalizeHTMLURL(rawURL string) (string, error) {
 	if strings.TrimSpace(rawURL) == "" {
 		return "", nil

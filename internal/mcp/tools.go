@@ -221,6 +221,21 @@ func (s *Server) registry() []tool {
 			run: s.ingest,
 		},
 		{
+			name: "fetches",
+			description: "Every URL jxscout was led to and what became of it: where the coverage stops.\n\n" +
+				"outcome is saved, queued, not_javascript, out_of_scope, error, parsed (a build manifest) or http_<status>. " +
+				"A chunk answered http_401 or http_403 needs a session: call ingest on it with headers. " +
+				"A chunk answered http_404 was a guess from a bundler's table, or the application is served from another path.",
+			schema: schema(nil, paged(500, 100, props{
+				"outcome": texts(`Outcomes, exact or with *: ["http_4*", "error"].`),
+				"source": texts("Where the URL was named.", ingestion.SourceIngest, ingestion.SourceScript, ingestion.SourceChunk,
+					ingestion.SourceReference, ingestion.SourceManifest, ingestion.SourceMap, ingestion.SourceOriginal),
+				"url": text(`The URL, exact or with *: "https://app.example.com/static/*".`),
+			})),
+			readOnly: true,
+			run:      s.fetches,
+		},
+		{
 			name:        "files",
 			description: "The saved files, with their kind, the URL they came from and their number of matches.\n\nfile is the name read, search and matches take.",
 			schema: schema(nil, paged(200, 50, props{
@@ -353,6 +368,13 @@ func (s *Server) overview(ctx context.Context, arguments json.RawMessage) any {
 		return fail("database", err.Error())
 	}
 
+	fetches := []count{}
+	err = s.sdk.Database.SelectContext(ctx, &fetches,
+		`SELECT outcome AS name, COUNT(*) AS count FROM fetches GROUP BY outcome ORDER BY count DESC, outcome`)
+	if err != nil {
+		return fail("database", err.Error())
+	}
+
 	work, err := s.sdk.DBEventBus.Stats(ctx)
 	if err != nil {
 		return fail("database", err.Error())
@@ -389,10 +411,51 @@ func (s *Server) overview(ctx context.Context, arguments json.RawMessage) any {
 		Files        map[string]int         `json:"files"`
 		Hosts        map[string]int         `json:"hosts"`
 		Matches      []count                `json:"matches"`
+		Fetches      []count                `json:"fetches"`
 		Work         []dbeventbus.QueueStat `json:"work"`
 		LastFailures []dbeventbus.Failure   `json:"last_failures"`
-	}{s.sdk.Options.ProjectName, s.sdk.Options.ScopePatterns, s.workingDirectory(), byKind, byHost, analyzers, work, failures},
+	}{s.sdk.Options.ProjectName, s.sdk.Options.ScopePatterns, s.workingDirectory(), byKind, byHost, analyzers, fetches, work, failures},
 		strings.Join(notes, " "))
+}
+
+func (s *Server) fetches(ctx context.Context, arguments json.RawMessage) any {
+	args := struct {
+		Outcome []string `json:"outcome"`
+		Source  []string `json:"source"`
+		URL     string   `json:"url"`
+		page
+	}{page: page{Limit: 100}}
+	if err := decode(arguments, &args); err != nil {
+		return fail("bad_arguments", err.Error())
+	}
+	if err := args.check(500); err != nil {
+		return fail("bad_arguments", err.Error())
+	}
+
+	var w where
+	w.any("outcome", args.Outcome...)
+	w.any("source", args.Source...)
+	w.any("url", args.URL)
+
+	var total int
+	if err := s.sdk.Database.GetContext(ctx, &total, `SELECT COUNT(*) FROM fetches`+w.String(), w.args...); err != nil {
+		return fail("database", err.Error())
+	}
+
+	items := []struct {
+		URL     string `db:"url" json:"url"`
+		Source  string `db:"source" json:"source"`
+		FoundIn string `db:"found_in" json:"found_in"`
+		Outcome string `db:"outcome" json:"outcome"`
+		Detail  string `db:"detail" json:"detail,omitempty"`
+	}{}
+	err := s.sdk.Database.SelectContext(ctx, &items,
+		`SELECT url, source, found_in, outcome, detail FROM fetches`+w.String()+` ORDER BY outcome, url LIMIT ? OFFSET ?`,
+		append(w.args, args.Limit, args.Offset)...)
+	if err != nil {
+		return fail("database", err.Error())
+	}
+	return list(items, total, args.Offset, "")
 }
 
 func (s *Server) ingest(ctx context.Context, arguments json.RawMessage) any {

@@ -15,6 +15,7 @@ import (
 	"github.com/herraristotle/jxscout/internal/core/common"
 	"github.com/herraristotle/jxscout/internal/core/dbeventbus"
 	"github.com/herraristotle/jxscout/internal/core/errutil"
+	"github.com/herraristotle/jxscout/internal/modules/ingestion"
 	jxscouttypes "github.com/herraristotle/jxscout/pkg/types"
 	"github.com/pkg/errors"
 )
@@ -167,9 +168,27 @@ func (s *sourceMapsModule) sourceMapDiscover(ctx context.Context, asset assetser
 
 	reversedSourceMapsDir := filepath.Join(reverseSourceMapsDir...)
 
-	sourcemaps, err := s.execSourcemapsReverse(filePath, reversedSourceMapsDir)
+	sourcemaps, missing, err := s.execSourcemapsReverse(filePath, reversedSourceMapsDir)
 	if err != nil {
 		return errutil.Wrap(err, "failed to execute sourcemaps reverse")
+	}
+
+	// A map without sourcesContent only names its sources; a server that left the map up often serves them too.
+	if len(missing) > maxMissingSources {
+		s.sdk.Logger.Warn("source map names more sources without content than are tried", "map", sourceMap.URL.String(), "sources", len(missing), "tried", maxMissingSources)
+		missing = missing[:maxMissingSources]
+	}
+	headers := common.SameHostHeaders(asset.URL, sourceMap.URL.String(), asset.RequestHeaders)
+	for _, source := range missing {
+		// webpack:// and its like name no place to ask.
+		u, err := sourceMap.URL.Parse(source)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+			continue
+		}
+		err = ingestion.Queue(ctx, s.sdk, ingestion.Candidate{URL: u.String(), Source: ingestion.SourceOriginal, FoundIn: sourceMap.URL.String(), Headers: headers})
+		if err != nil {
+			return dbeventbus.NewRetriableError(errutil.Wrap(err, "failed to queue a source"))
+		}
 	}
 
 	for _, sourcemap := range sourcemaps {
@@ -194,7 +213,12 @@ func (s *sourceMapsModule) sourceMapDiscover(ctx context.Context, asset assetser
 	return nil
 }
 
-func (s *sourceMapsModule) execSourcemapsReverse(sourcemapPath string, sourcemapOutputDir string) ([]string, error) {
+// shortcut: at most 200 sources without content are asked for per map, raise it when a target is seen to serve more.
+const maxMissingSources = 200
+
+// execSourcemapsReverse writes the sources a map holds and gives their
+// paths, then the names of the sources it holds no content for.
+func (s *sourceMapsModule) execSourcemapsReverse(sourcemapPath string, sourcemapOutputDir string) (written, missing []string, err error) {
 	// Prepare the command to run the JavaScript script with Bun
 	cmd := exec.CommandContext(s.sdk.Ctx, "bun", "run", s.sourcemapsBinaryPath, sourcemapPath, sourcemapOutputDir)
 
@@ -202,16 +226,17 @@ func (s *sourceMapsModule) execSourcemapsReverse(sourcemapPath string, sourcemap
 
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, errutil.Wrap(common.ExecError(err), "error running sourcemaps reverse")
+		return nil, nil, errutil.Wrap(common.ExecError(err), "error running sourcemaps reverse")
 	}
 
 	// The script names what it wrote; a name outside the directory it was given is never recorded.
-	var sourcemaps []string
 	for _, p := range strings.FieldsFunc(string(out), func(r rune) bool { return r == '\n' || r == '\r' }) {
-		if common.Within(sourcemapOutputDir, p) {
-			sourcemaps = append(sourcemaps, p)
+		if source, ok := strings.CutPrefix(p, "fetch:"); ok {
+			missing = append(missing, source)
+		} else if common.Within(sourcemapOutputDir, p) {
+			written = append(written, p)
 		}
 	}
 
-	return sourcemaps, nil
+	return written, missing, nil
 }

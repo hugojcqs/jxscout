@@ -17,6 +17,7 @@ import (
 	"github.com/herraristotle/jxscout/internal/core/common"
 	"github.com/herraristotle/jxscout/internal/core/dbeventbus"
 	"github.com/herraristotle/jxscout/internal/core/errutil"
+	"github.com/herraristotle/jxscout/internal/modules/ingestion"
 	jxscouttypes "github.com/herraristotle/jxscout/pkg/types"
 )
 
@@ -132,27 +133,31 @@ func getSourceMapForAsset(ctx context.Context, asset assetservice.Asset, sdk *jx
 			return sm, true, nil
 		}
 
-		res, ok, err := sdk.AssetFetcher.RateLimitedGet(ctx, sourceMapParsedURL.String(),
-			common.SameHostHeaders(asset.URL, sourceMapParsedURL.String(), asset.RequestHeaders))
+		candidate := ingestion.Candidate{URL: sourceMapParsedURL.String(), Source: ingestion.SourceMap, FoundIn: asset.URL}
+		resp, err := sdk.AssetFetcher.Get(ctx, candidate.URL, common.SameHostHeaders(asset.URL, candidate.URL, asset.RequestHeaders))
 		if errors.Is(err, assetfetcher.ErrOutOfScope) {
+			ingestion.Record(ctx, sdk, candidate, ingestion.OutcomeOutOfScope, "")
 			continue // a map on another host is not ours to fetch; the next getter may stay on this one
 		}
 		if err != nil {
+			ingestion.Record(ctx, sdk, candidate, ingestion.OutcomeError, err.Error())
 			return sourceMap{}, false, dbeventbus.NewRetriableError(errutil.Wrap(err, "failed to fetch source map"))
 		}
-		if !ok {
+		if resp.Status != 200 {
+			ingestion.Record(ctx, sdk, candidate, fmt.Sprintf("http_%d", resp.Status), "")
 			continue // Try next getter
 		}
 
-		sm, err := parseSourceMap([]byte(res))
+		sm, err := parseSourceMap([]byte(resp.Body))
 		if err != nil {
-			sdk.Logger.DebugContext(ctx, "failed to parse source map content from data URI", "error", err, "sourceMapURL", sourceMapURL, "jsURL", jsURL)
+			ingestion.Record(ctx, sdk, candidate, ingestion.OutcomeNotScript, "not a source map")
 			continue // Try next getter
 		}
+		ingestion.Record(ctx, sdk, candidate, ingestion.OutcomeSaved, "")
 
 		sm.URL = sourceMapParsedURL
 		sm.GetterName = namedGetter.name
-		sm.OriginalContent = res
+		sm.OriginalContent = resp.Body
 
 		sdk.Logger.DebugContext(ctx, "found source map", "sourceMapURL", sourceMapURL, "jsURL", jsURL, "getter", namedGetter.name)
 

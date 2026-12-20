@@ -87,6 +87,10 @@ func (s *fileServiceImpl) urlToPath(pathURL string, filePath []string) (string, 
 	filePath = append(filePath, parsedURL.Host)
 
 	path := parsedURL.Path
+	if parsedURL.RawQuery != "" {
+		// Two URLs that differ by their query alone are two files. A hash, since a query can be longer than a file name may be.
+		path += "." + common.Hash(parsedURL.RawQuery)[:8]
+	}
 	pathParts := strings.Split(path, urlDelimiter)
 
 	filePath = append(filePath, pathParts...)

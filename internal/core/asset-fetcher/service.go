@@ -53,9 +53,17 @@ func checkFetchAddress(address string) error {
 	return nil
 }
 
+// Response is what a target answered, the body decompressed.
+type Response struct {
+	Status int
+	Body   string
+	// SourceMap is the SourceMap response header: where the script's map is, when no comment says it.
+	SourceMap string
+}
+
 type AssetFetcher interface {
-	RateLimitedGet(ctx context.Context, url string, headers map[string]string) (string, bool, error)
-	Get(ctx context.Context, url string, headers map[string]string) (string, bool, error)
+	// Get waits for the rate limit, then sends one GET.
+	Get(ctx context.Context, url string, headers map[string]string) (Response, error)
 }
 
 // ErrOutOfScope is what a fetch of a URL outside the scope returns, before anything is sent.
@@ -143,21 +151,17 @@ func NewAssetFetcher(options AssetFetcherOptions) *assetFetcherImpl {
 	}
 }
 
-func (s *assetFetcherImpl) RateLimitedGet(ctx context.Context, url string, headers map[string]string) (string, bool, error) {
-	s.rateLimiter.Take()
-
-	return s.Get(ctx, url, headers)
-}
-
 // Get is a regular HTTP get but handles GZIP and adds headers to avoid being detected as bot.
-func (s *assetFetcherImpl) Get(ctx context.Context, url string, headers map[string]string) (string, bool, error) {
+func (s *assetFetcherImpl) Get(ctx context.Context, url string, headers map[string]string) (Response, error) {
 	if !s.inScope(url) {
-		return "", false, ErrOutOfScope
+		return Response{}, ErrOutOfScope
 	}
+
+	s.rateLimiter.Take()
 
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
-		return "", false, errutil.Wrap(err, "failed to create request")
+		return Response{}, errutil.Wrap(err, "failed to create request")
 	}
 
 	req.Header.Set("accept", "*/*")
@@ -175,16 +179,16 @@ func (s *assetFetcherImpl) Get(ctx context.Context, url string, headers map[stri
 
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return "", false, errutil.Wrap(err, "failed to perform request")
+		return Response{}, errutil.Wrap(err, "failed to perform request")
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
-		return "", false, errutil.Wrap(err, "error reading response body")
+		return Response{}, errutil.Wrap(err, "error reading response body")
 	}
 	if len(body) > maxBody {
-		return "", false, fmt.Errorf("response is larger than %d MB", maxBody>>20)
+		return Response{}, fmt.Errorf("response is larger than %d MB", maxBody>>20)
 	}
 
 	// Check if the response is gzipped
@@ -200,19 +204,25 @@ func (s *assetFetcherImpl) Get(ctx context.Context, url string, headers map[stri
 	if isGzipped {
 		reader, err := gzip.NewReader(bytes.NewReader(body))
 		if err != nil {
-			return "", false, errutil.Wrap(err, "error creating gzip reader")
+			return Response{}, errutil.Wrap(err, "error creating gzip reader")
 		}
 		defer reader.Close()
 
 		decompressed, err := io.ReadAll(io.LimitReader(reader, maxBody+1))
 		if err != nil {
-			return "", false, errutil.Wrap(err, "error decompressing response body")
+			return Response{}, errutil.Wrap(err, "error decompressing response body")
 		}
 		if len(decompressed) > maxBody {
-			return "", false, fmt.Errorf("response is larger than %d MB once decompressed", maxBody>>20)
+			return Response{}, fmt.Errorf("response is larger than %d MB once decompressed", maxBody>>20)
 		}
 		body = decompressed
 	}
 
-	return string(body), resp.StatusCode == http.StatusOK, nil
+	// X-SourceMap is the name the header had before it was standardised.
+	sourceMap := resp.Header.Get("SourceMap")
+	if sourceMap == "" {
+		sourceMap = resp.Header.Get("X-SourceMap")
+	}
+
+	return Response{Status: resp.StatusCode, Body: string(body), SourceMap: sourceMap}, nil
 }

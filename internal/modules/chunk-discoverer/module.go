@@ -9,14 +9,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	assetservice "github.com/herraristotle/jxscout/internal/core/asset-service"
 	"github.com/herraristotle/jxscout/internal/core/common"
 	"github.com/herraristotle/jxscout/internal/core/dbeventbus"
 	"github.com/herraristotle/jxscout/internal/core/errutil"
+	"github.com/herraristotle/jxscout/internal/modules/ingestion"
 	jxscouttypes "github.com/herraristotle/jxscout/pkg/types"
 )
 
@@ -103,6 +104,9 @@ func (m *chunkDiscovererModule) handleAssetSavedEvent(ctx context.Context, asset
 	return m.discoverPossibleChunks(ctx, asset)
 }
 
+// inlineName is what ingestion adds to a page's URL to name its inline scripts.
+var inlineName = regexp.MustCompile(`/\(index\)\.\d+\.inline\.js$`)
+
 func (s *chunkDiscovererModule) discoverPossibleChunks(ctx context.Context, asset assetservice.Asset) error {
 	chunksRaw, err := s.execChunkDiscoverer(ctx, asset)
 	if err != nil {
@@ -111,12 +115,28 @@ func (s *chunkDiscovererModule) discoverPossibleChunks(ctx context.Context, asse
 
 	chunks := []string{}
 
-	parsedURL, err := url.Parse(asset.URL)
+	// An inline script's references are relative to its page.
+	parsedURL, err := url.Parse(inlineName.ReplaceAllString(asset.URL, ""))
 	if err != nil {
 		return errutil.Wrap(err, "failed to parse original url")
 	}
 
 	for _, chunk := range chunksRaw {
+		// A reference is a URL as the script wrote it, resolved as a browser does.
+		// A chunk is a file name from the bundler's table, placed by the guess below.
+		if ref, ok := strings.CutPrefix(chunk, "ref:"); ok {
+			if u, err := parsedURL.Parse(ref); err == nil {
+				u.Fragment = ""
+				err := ingestion.Queue(ctx, s.sdk, ingestion.Candidate{
+					URL: u.String(), Source: ingestion.SourceReference, FoundIn: asset.URL,
+					Headers: asset.RequestHeaders, ChunkFromAssetID: &asset.ID,
+				})
+				if err != nil {
+					return dbeventbus.NewRetriableError(errutil.Wrap(err, "failed to queue a reference"))
+				}
+			}
+			continue
+		}
 		originalPathParts := strings.Split(parsedURL.Path, "/")
 		chunkParts := strings.Split(chunk, "/")
 
@@ -159,57 +179,17 @@ func (s *chunkDiscovererModule) discoverPossibleChunks(ctx context.Context, asse
 		chunks = append(chunks, newURL.String())
 	}
 
-	if len(chunks) > 0 {
-		s.sdk.Logger.Info("discovered possible chunks 🔎", "chunks", chunks, "asset_url", asset.URL)
-	}
-	wg := &sync.WaitGroup{}
-	sem := make(chan struct{}, s.concurrency)
+	s.sdk.Logger.Debug("discovered possible chunks", "chunks", len(chunks), "asset_url", asset.URL)
 
 	for _, chunk := range chunks {
-		wg.Add(1)
-		sem <- struct{}{} // Acquire semaphore
-		go func(chunkURL string) {
-			defer wg.Done()
-			defer func() { <-sem }() // Release semaphore
-
-			// Check if asset already exists in database to avoid duplicate fetches
-			_, exists, err := s.sdk.AssetService.GetAssetByURL(ctx, chunkURL)
-			if err != nil {
-				s.sdk.Logger.Error("failed to check if asset exists", "err", err, "url", chunkURL)
-				return
-			}
-			if exists {
-				s.sdk.Logger.Debug("chunk already exists, skipping fetch", "url", chunkURL)
-				return
-			}
-
-			content, found, err := s.sdk.AssetFetcher.RateLimitedGet(ctx, chunkURL, asset.RequestHeaders)
-			if err != nil {
-				s.sdk.Logger.Error("failed to perform get request", "err", err)
-				return
-			}
-			// A single-page app answers 200 with its index page for any path, so a guessed chunk id is not a chunk.
-			if !found || common.IsProbablyHTML([]byte(content)) {
-				s.sdk.Logger.Debug("asset not found", "asset_url", chunkURL)
-				return
-			}
-
-			err = s.sdk.AssetService.SaveAsset(ctx, &assetservice.Asset{
-				URL:               chunkURL,
-				ContentType:       common.ContentTypeJS,
-				Content:           &content,
-				Project:           s.sdk.Options.ProjectName,
-				RequestHeaders:    asset.RequestHeaders,
-				IsChunkDiscovered: common.ToPtr(true),
-				ChunkFromAssetID:  &asset.ID,
-			})
-			if err != nil {
-				s.sdk.Logger.Error("failed to save chunk", "err", err, "url", chunkURL)
-			}
-		}(chunk)
+		err := ingestion.Queue(ctx, s.sdk, ingestion.Candidate{
+			URL: chunk, Source: ingestion.SourceChunk, FoundIn: asset.URL,
+			Headers: asset.RequestHeaders, ChunkFromAssetID: &asset.ID,
+		})
+		if err != nil {
+			return dbeventbus.NewRetriableError(errutil.Wrap(err, "failed to queue a chunk"))
+		}
 	}
-
-	wg.Wait()
 
 	return nil
 }
