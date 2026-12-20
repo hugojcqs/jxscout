@@ -22,7 +22,7 @@ import (
 
 // Raised whenever the analyzers or the way their matches are stored change:
 // a file analysed by an older version is analysed again the next time it is saved.
-const analyzerVersion = 6
+const analyzerVersion = 7
 
 //go:embed ast-analyzer.js
 var astAnalyzerBinary []byte

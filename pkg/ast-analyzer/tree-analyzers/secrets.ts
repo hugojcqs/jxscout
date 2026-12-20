@@ -2907,11 +2907,12 @@ const SECRET_PATTERNS = [
   },
   {
     name: "Squareapp - 1",
-    regex: new RegExp("[\\w\\-]*sq0i[a-z]{2}-[0-9A-Za-z\\-_]{22,43}"),
+    // No leading [\w-]* here, on the next rule and on "github_access_token - 2": it matched nothing more, and one long string took seconds.
+    regex: new RegExp("sq0i[a-z]{2}-[0-9A-Za-z\\-_]{22,43}"),
   },
   {
     name: "Squareapp - 2",
-    regex: new RegExp("[\\w\\-]*sq0c[a-z]{2}-[0-9A-Za-z\\-_]{40,50}"),
+    regex: new RegExp("sq0c[a-z]{2}-[0-9A-Za-z\\-_]{40,50}"),
   },
   {
     name: "Squarespace",
@@ -4284,7 +4285,7 @@ const SECRET_PATTERNS = [
   },
   {
     name: "github_access_token - 2",
-    regex: new RegExp("[a-zA-Z0-9_-]*:[a-zA-Z0-9_-]+@github.com*"),
+    regex: new RegExp(":[a-zA-Z0-9_-]+@github.com*"),
   },
   {
     name: "github_api_key",
@@ -5739,7 +5740,8 @@ const SECRET_PATTERNS = [
   },
   {
     name: "Basic Authorization",
-    regex: new RegExp("^Basic [A-Za-z0-9+/]{12,}={0,2}$"),
+    // Whole base64 groups, as an encoder writes them: "Basic authorization" is 13 letters.
+    regex: new RegExp("^Basic (?:[A-Za-z0-9+/]{4}){3,}(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"),
   },
   {
     name: "AWS Cognito User Pool",
@@ -5778,10 +5780,8 @@ const secretsAnalyzerBuilder = (
       // Left-only window for proximity gates: identifier always precedes
       // the value in `name = "value"`, so text after it can only add false
       // context. Back off past the quote that opens this literal.
-      const leftWindow = args.source.slice(
-        Math.max(0, node.start - 80 > node.loc.start.column ? node.start - 80 : 0),
-        node.start
-      ).replace(/['"`]\s*$/, "");
+      // Never the whole text before it: on a one-line bundle that was the file, for every string.
+      const leftWindow = args.source.slice(Math.max(0, node.start - 80), node.start).replace(/['"`]\s*$/, "");
 
       // Several rules know the same key: one row for the string, named by each rule that kept it.
       let found: AnalyzerMatch | undefined;

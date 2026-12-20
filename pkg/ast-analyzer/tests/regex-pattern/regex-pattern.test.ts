@@ -1,4 +1,5 @@
 import { BaseTestCase, createBaseTest, loadExpectedResults } from "../base";
+import { createLineTest } from "../lines";
 
 const testCases: BaseTestCase[] = [
   {
@@ -14,3 +15,7 @@ const testCases: BaseTestCase[] = [
 for (let i = 1; i <= testCases.length; i++) {
   createBaseTest("regex-pattern", testCases[i - 1], "regex", i);
 }
+
+createLineTest("regex-pattern", "url.js", "regex", (match) =>
+  match.tags["url-pattern"] ? "url-pattern" : "plain"
+);

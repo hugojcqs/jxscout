@@ -53,7 +53,8 @@ export function parseFile(
     for (const sourceType of ["module", "script"] as const) {
       const parsed = parseSync(filePath, code, {
         sourceType,
-        astType: "ts",
+        // The TypeScript tree carries type fields on every node: a third more memory on a large bundle, for nothing in JavaScript.
+        astType: lang === "jsx" ? "js" : "ts",
         lang,
       });
       if (!best || parsed.errors.length < best.errors.length) {
@@ -127,7 +128,8 @@ export function analyzeFile(
       value: args.errors[0].message,
       start: position,
       end: position,
-      tags: {},
+      // Control bytes are no source text: a body saved still compressed, or another format.
+      tags: /[\x00-\x08\x0e-\x1f]/.test(args.source.slice(0, 1024)) ? { binary: true } : {},
       extra: { errors: args.errors.length },
     });
   }
@@ -138,14 +140,31 @@ export function analyzeFile(
     if (analyzersToRun && !analyzersToRun.includes(type as AnalyzerType)) {
       continue;
     }
+    // One analyzer that throws on a file must not cost the file the others'
+    // matches: it stops there, and the file says so.
+    let failed = false;
     for (const [node, visit] of Object.entries(build(args, results))) {
       const before = visitors[node];
-      visitors[node] = before
-        ? (n, ancestors) => {
-            before(n, ancestors);
-            visit(n, ancestors);
-          }
-        : visit;
+      visitors[node] = (n, ancestors) => {
+        before?.(n, ancestors);
+        if (failed) {
+          return;
+        }
+        try {
+          visit(n, ancestors);
+        } catch (error) {
+          failed = true;
+          results.push({
+            filePath: args.filePath,
+            analyzerName: "analyzer-error",
+            value: `${type}: ${error instanceof Error ? error.message : String(error)}`,
+            start: args.position(n.start),
+            end: args.position(n.start),
+            tags: {},
+            extra: { analyzer: type },
+          });
+        }
+      };
     }
   }
   traverse(args.source, args.ast, visitors as Visitor, args.position);

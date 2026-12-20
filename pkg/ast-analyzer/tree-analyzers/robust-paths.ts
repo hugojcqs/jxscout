@@ -325,7 +325,7 @@ function isValidPath(value: string): boolean {
     return false;
   }
 
-  if (isMimeType(value)) {
+  if (isMimeType(value) || NOT_A_PATH.test(value)) {
     return false;
   }
 
@@ -579,8 +579,9 @@ function createPathMatch(
     filePath: args.filePath,
     analyzerName: ROBUST_PATHS_ANALYZER_NAME,
     value: isTemplate ? value : args.source.slice(node.start, node.end),
-    start: node.loc!.start,
-    end: node.loc!.end,
+    // Not node.loc: a part of a concatenation is reached before the walk gives it one.
+    start: args.position(node.start),
+    end: args.position(node.end),
     tags: {
       ...(isMimeType && { "mime-type": true }),
       ...(extension && { [`extension-${extension}`]: true }),
@@ -599,6 +600,10 @@ function createPathMatch(
 // A media type has the shape of a relative path; a file extension is what tells a path from it.
 const MIME_TYPE =
   /^(application|audio|video|image|text|font|model|multipart|message|chemical|x-conference|x-shader|x-world)\/[\w.+-]+(\s*;.*)?$/i;
+
+// A time zone and the global a webpack build keeps its chunks in have a slash and name no resource.
+const NOT_A_PATH =
+  /^((Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific|Etc)\/[A-Z]|webpack(Chunk|Jsonp))/;
 
 function isMimeType(value: string): boolean {
   return (
@@ -652,6 +657,18 @@ const robustPathsAnalyzerBuilder = (
       }
 
       if (ancestors.some((a) => a.type === "ImportDeclaration")) {
+        return;
+      }
+
+      // A react-intl message id is a namespace and a key: `{id: "servers/list.title", defaultMessage: …}`.
+      const property = ancestors[ancestors.length - 2] as any;
+      const object = ancestors[ancestors.length - 3] as any;
+      if (
+        property?.type === "Property" &&
+        property.value === node &&
+        property.key?.name === "id" &&
+        object?.properties?.some((p: any) => p.key?.name === "defaultMessage")
+      ) {
         return;
       }
 

@@ -8,6 +8,9 @@ export const ACCESS_CHECK_ANALYZER_NAME = "access-check";
 const SUBJECT =
   /(^|\.)(role|roles|userRole|permission|permissions|scope|scopes|plan|tier|userType|accountType|authorities|groups)$/i;
 const ASKS = /(^|\.)(hasRole|hasAnyRole|hasPermission|hasAuthority|hasScope|isInRole|checkPermission)$/;
+// An element's ARIA role is read the same way and says nothing of an account.
+const ARIA_ROLE =
+  /^(alert|alertdialog|application|article|banner|button|cell|checkbox|columnheader|combobox|complementary|contentinfo|definition|dialog|directory|document|feed|figure|form|grid|gridcell|group|heading|img|link|list|listbox|listitem|log|main|marquee|math|menu|menubar|menuitem|menuitemcheckbox|menuitemradio|navigation|none|note|option|presentation|progressbar|radio|radiogroup|region|row|rowgroup|rowheader|scrollbar|search|searchbox|separator|slider|spinbutton|status|switch|tab|table|tablist|tabpanel|term|textbox|timer|toolbar|tooltip|tree|treegrid|treeitem)$/;
 
 /**
  * The roles and permissions the client code knows by name. The check itself
@@ -19,6 +22,9 @@ const accessCheckAnalyzerBuilder = (
   matchesReturn: AnalyzerMatch[]
 ): Visitor => {
   const push = (node: N, name: string, subject: string) => {
+    if (/role$/i.test(subject) && ARIA_ROLE.test(name)) {
+      return;
+    }
     matchesReturn.push({
       filePath: args.filePath,
       analyzerName: ACCESS_CHECK_ANALYZER_NAME,

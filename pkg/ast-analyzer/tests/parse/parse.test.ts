@@ -15,3 +15,9 @@ test("a file that does not parse says so as a match", () => {
   const error = matches.find((m) => m.analyzerName === "parse-error");
   expect(error?.start.line).toBe(2);
 });
+
+test("a body that is no text is tagged binary", () => {
+  const matches = analyzeFile(path.join(__dirname, "compressed.js"));
+  const error = matches.find((m) => m.analyzerName === "parse-error");
+  expect(error?.tags.binary).toBe(true);
+});

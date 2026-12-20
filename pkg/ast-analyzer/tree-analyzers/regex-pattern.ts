@@ -3,6 +3,14 @@ import { Visitor } from "../walker";
 
 export const REGEX_ANALYZER_NAME = "regex";
 
+// The few patterns that judge a URL, a host or an origin, among the many that split strings.
+const URL_PATTERN = /https?|:\\?\/\\?\/|localhost|\\\.(com|net|org|io|dev|app|co)\b|origin|domain|hostname/i;
+
+const tagsOf = (pattern: string): Record<string, true> => ({
+  "regex-pattern": true,
+  ...(URL_PATTERN.test(pattern) && { "url-pattern": true }),
+});
+
 const regexAnalyzerBuilder = (
   args: AnalyzerParams,
   matchesReturn: AnalyzerMatch[]
@@ -21,9 +29,7 @@ const regexAnalyzerBuilder = (
           value: args.source.slice(node.start, node.end),
           start: node.loc.start,
           end: node.loc.end,
-          tags: {
-            "regex-pattern": true,
-          },
+          tags: tagsOf(args.source.slice(node.start, node.end)),
         };
 
         matchesReturn.push(match);
@@ -48,9 +54,7 @@ const regexAnalyzerBuilder = (
             value: args.source.slice(node.start, node.end),
             start: node.loc.start,
             end: node.loc.end,
-            tags: {
-              "regex-pattern": true,
-            },
+            tags: tagsOf(args.source.slice(node.start, node.end)),
           };
 
           matchesReturn.push(match);

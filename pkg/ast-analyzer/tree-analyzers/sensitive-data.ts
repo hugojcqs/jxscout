@@ -96,6 +96,8 @@ const configObjectAnalyzer = (
     if (node.value?.type !== "Literal" || typeof node.value.value !== "string") return;
     const value: string = node.value.value;
     if (value.length < 8 || value.length > 256) return;
+    // fetch's `credentials: "same-origin"` is a mode, not a credential.
+    if (name === "credentials" && value === "same-origin") return;
     const entropy = calculateEntropy(value);
     // jsrip requires entropy >= 2.5 for config objects
     if (entropy < 2.5) return;

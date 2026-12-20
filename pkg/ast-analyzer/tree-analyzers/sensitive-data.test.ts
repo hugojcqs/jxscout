@@ -62,7 +62,7 @@ describe("config-object analyzer", () => {
   it("ignores benign object props", () => {
     const p = withFile(
       "config2.js",
-      `const cfg = { hostname: "example.com", title: "Dashboard" };\nconsole.log(cfg);\n`
+      `const cfg = { hostname: "example.com", title: "Dashboard", credentials: "same-origin" };\nconsole.log(cfg);\n`
     );
     expect(analyzeFile(p, ["config-object"]).length).toBe(0);
   });

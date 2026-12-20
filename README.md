@@ -44,7 +44,11 @@ build replaces the old file. Anywhere else it chooses the content
 (`load-scripts.php?load=a`) and each value is a file of its own.
 
 A file the parser could not read whole has a `parse-error` match on the line
-where it stopped: its other matches are incomplete. A file whose names and
+where it stopped: its other matches are incomplete. It is tagged `binary` when
+the body is no text at all, as a response saved still compressed: decode it and
+`ingest` it again. An analyzer that failed on a file has an `analyzer-error`
+match naming it: that file has no more matches of that analyzer, and all of the
+others'. A file whose names and
 strings are hidden has an `obfuscation` match on its first line: few matches
 there say little. jxscout does not undo the obfuscation.
 
@@ -64,6 +68,7 @@ none has one, the rest of that directory is not asked.
 | `csp` | a page's Content-Security-Policy and what it leaves open, in the page's inline files | `csp-none`, `csp-report-only`, `csp-unsafe-inline`, `csp-unsafe-eval`, `csp-wildcard` |
 | `postmessage` | a message sent | `target-origin-wildcard` |
 | `robust-paths` | a path or a URL in a string, a template or a concatenation | |
+| `regex` | a regular expression; `url-pattern` on the few that judge a URL, a host or an origin | `url-pattern` |
 | `secrets` | a key or a token, one match per place, each rule that fired as a tag | `secret-type-…` |
 
 `tainted` on a sink means a source reaches it: directly, through a variable, or
