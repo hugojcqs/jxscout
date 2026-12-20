@@ -16,8 +16,9 @@ starts `jxscout mcp`, and the agent drives it with seven tools.
 3. each script is searched for the scripts it can load and for its source map;
    those go back to step 2, and a source map is reversed into its original
    files,
-4. every script and every original file is analysed (paths, hosts, secrets,
-   `postMessage`, sinks and more), one row per match with its file and line.
+4. every script and every original file is analysed (requests, paths, hosts,
+   secrets, sources, sinks, message handlers and more), one row per match with
+   its file and line.
 
 The steps run in the background, from a queue kept in SQLite, so they survive a
 restart and `overview` can say how much is left.
@@ -26,9 +27,9 @@ restart and `overview` can say how much is left.
 
 | Where | What |
 |---|---|
-| a page | `<script src>`, module preloads, inline scripts |
+| a page | `<script src>`, module preloads, script prefetches, an import map, Astro islands, inline scripts, and the state a framework hands the page as JSON (`__NEXT_DATA__`), whose build id places Next.js's `_buildManifest.js` |
 | a bundler's chunk table | webpack, Vite, Next.js, Turbopack; Closure with `--google-lazy-chunks` |
-| a script's own code | `import()`, static `import` and `export from`, `new Worker`, `importScripts`, `serviceWorker.register`, a Workbox precache list |
+| a script's own code | `import()`, static `import` and `export from`, `new Worker`, `importScripts`, `serviceWorker.register`, a Workbox precache list, a `<script>` the code creates, `$.getScript`, Next.js flight data, a Remix manifest, `System.import` and `System.register`, RequireJS `require`, `define` and `require.config`, a module federation remote |
 | a build manifest | `asset-manifest.json`, `ngsw.json` and `.vite/manifest.json`, tried beside each page and at the root |
 | a source map | the `sourceMappingURL` comment, the `SourceMap` response header, `<script>.map`; a source the map names without its content is asked for beside the map, 200 per map at most |
 
@@ -42,6 +43,25 @@ build replaces the old file. Anywhere else it chooses the content
 
 A file the parser could not read whole has a `parse-error` match on the line
 where it stopped: its other matches are incomplete.
+
+### What the analyzers say
+
+| Analyzer | A match | Tags to filter on |
+|---|---|---|
+| `request` | one call that sends a request (`fetch`, `axios`, `$.ajax`, `XMLHttpRequest`, `sendBeacon`, `WebSocket`, `EventSource`), as `POST /api/v2/orders/{id}/refund`; `extra` has the body keys, the header names and the query keys | `method-post`, `api-fetch` |
+| `sink` | a place where a value becomes HTML, code, a navigation, a URL attribute or a template, in plain DOM, jQuery, and the code React, Vue, Angular and Svelte compile to; in a `.vue` or `.svelte` file, `v-html` and `{@html}` too | `sink-html`, `sink-code`, `sink-navigation`, `tainted` |
+| `source` | a read of what an attacker can set: the URL, `window.name`, the referrer, storage, a cookie, a router's query and parameters | `source-url`, `source-route` |
+| `message-listener` | a `message` handler, with how it checks the sender and the sinks its code reaches | `origin-none`, `origin-weak`, `origin-checked`, `handler-sink` |
+| `postmessage` | a message sent | `target-origin-wildcard` |
+| `robust-paths` | a path or a URL in a string, a template or a concatenation | |
+| `secrets` | a key or a token, one match per place, each rule that fired as a tag | `secret-type-…` |
+
+`tainted` on a sink means a source reaches it inside the same function, directly
+or through a variable; `extra.from` names the source. A sink without the tag is
+not cleared: its value may come from another function or another file.
+
+A constant given once in the same file is put in the paths that use it, so
+`` `${API}/orders/${id}` `` reads `/api/v2/orders/{id}`.
 
 ## Requirements
 

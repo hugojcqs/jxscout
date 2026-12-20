@@ -1,0 +1,555 @@
+import { walk } from "oxc-walker";
+
+// The parser's node types name every shape; this code reads a tree by property name.
+export type N = any;
+
+const FUNCTIONS = new Set([
+  "FunctionDeclaration",
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+]);
+
+export const isFunction = (node: N): boolean =>
+  !!node && FUNCTIONS.has(node.type);
+
+const WRAPPERS = new Set([
+  "ParenthesizedExpression",
+  "ChainExpression",
+  "TSAsExpression",
+  "TSNonNullExpression",
+  "TSSatisfiesExpression",
+  "TSTypeAssertion",
+]);
+
+/** Parentheses, `?.` and casts say nothing about the value; `(0, f)` is `f`. */
+export const unwrap = (node: N): N => {
+  while (node) {
+    if (WRAPPERS.has(node.type)) {
+      node = node.expression;
+    } else if (node.type === "SequenceExpression") {
+      node = node.expressions[node.expressions.length - 1];
+    } else {
+      break;
+    }
+  }
+  return node;
+};
+
+/** A string the code holds as it is: a literal, or a template without holes. */
+export const stringOf = (node: N): string | undefined => {
+  node = unwrap(node);
+  if (node?.type === "Literal" && typeof node.value === "string") {
+    return node.value;
+  }
+  if (node?.type === "TemplateLiteral" && node.expressions.length === 0) {
+    return node.quasis[0]?.value.cooked ?? undefined;
+  }
+  return undefined;
+};
+
+/** Nothing a page's visitor can choose: a literal, or nothing at all. */
+export const isConstant = (node: N): boolean => {
+  node = unwrap(node);
+  if (!node) {
+    return true;
+  }
+  if (node.type === "Literal") {
+    return true;
+  }
+  if (node.type === "TemplateLiteral") {
+    return node.expressions.every(isConstant);
+  }
+  if (node.type === "BinaryExpression") {
+    return isConstant(node.left) && isConstant(node.right);
+  }
+  return node.type === "Identifier" && node.name === "undefined";
+};
+
+/** The name a property is read or written by, when the code says it. */
+export const propertyName = (node: N): string | undefined => {
+  if (!node) {
+    return undefined;
+  }
+  if (node.computed) {
+    return stringOf(node.property ?? node.key);
+  }
+  const key = node.property ?? node.key;
+  return key?.name ?? stringOf(key);
+};
+
+/**
+ * The dotted name of what is read or called: `window.location.href`,
+ * `$().html`, `this.router.query`. Null when a part of it is computed.
+ */
+export const chain = (node: N): string | null => {
+  node = unwrap(node);
+  if (!node) {
+    return null;
+  }
+  switch (node.type) {
+    case "Identifier":
+      return node.name;
+    case "ThisExpression":
+      return "this";
+    case "MetaProperty":
+      return "import.meta";
+    case "CallExpression": {
+      const callee = chain(node.callee);
+      return callee && `${callee}()`;
+    }
+    case "MemberExpression": {
+      const object = chain(node.object);
+      const property = propertyName(node);
+      return object && property !== undefined ? `${object}.${property}` : null;
+    }
+  }
+  return null;
+};
+
+const GLOBALS =
+  /^(?:(?:window|self|globalThis|top|parent|frames|document\.defaultView)\.)+/;
+
+/** `window.location.href` and `location.href` are one thing. */
+export const bare = (name: string): string => name.replace(GLOBALS, "");
+
+/** The names a declaration or a parameter binds. */
+const names = (pattern: N, out: string[] = []): string[] => {
+  switch (pattern?.type) {
+    case "Identifier":
+      out.push(pattern.name);
+      break;
+    case "ObjectPattern":
+      for (const property of pattern.properties) {
+        names(property.value ?? property.argument, out);
+      }
+      break;
+    case "ArrayPattern":
+      for (const element of pattern.elements) {
+        names(element, out);
+      }
+      break;
+    case "AssignmentPattern":
+      names(pattern.left, out);
+      break;
+    case "RestElement":
+      names(pattern.argument, out);
+      break;
+    case "TSParameterProperty":
+      names(pattern.parameter, out);
+      break;
+  }
+  return out;
+};
+
+export interface Binding {
+  /** What the name is given, in the order written. */
+  values: N[];
+  /** Given once, by a plain declaration or assignment: its value is `values[0]`. */
+  constant: boolean;
+  /** Declared here, not only assigned: the name is not the global of that name. */
+  declared: boolean;
+}
+
+const scopes = new WeakMap<object, Map<string, Binding>>();
+
+/**
+ * The names a function gives a value to, without the functions inside it.
+ * A minifier reuses `e` and `t` in every function, so a name means something
+ * only in the function that binds it.
+ * shortcut: a name written again from a nested function still reads as constant, follow closures when that shows up as a wrong path.
+ */
+export const scopeOf = (fn: N): Map<string, Binding> => {
+  let scope = scopes.get(fn);
+  if (scope) {
+    return scope;
+  }
+  scope = new Map();
+  scopes.set(fn, scope);
+
+  const writes = new Map<string, number>();
+  const write = (name: string, value: N, plain: boolean, declares = true) => {
+    let binding = scope!.get(name);
+    if (!binding) {
+      binding = { values: [], constant: false, declared: false };
+      scope!.set(name, binding);
+    }
+    binding.declared ||= declares;
+    if (value) {
+      binding.values.push(value);
+    }
+    // A declaration without a value is not a write: `var a; a = "/api"` has one.
+    writes.set(name, (writes.get(name) ?? 0) + (plain && !value ? 0 : plain ? 1 : 2));
+  };
+
+  for (const param of fn.params ?? []) {
+    for (const name of names(param)) {
+      write(name, null, false);
+    }
+  }
+
+  walk(fn, {
+    enter(node: N) {
+      if (node !== fn && isFunction(node)) {
+        if (node.type === "FunctionDeclaration" && node.id) {
+          write(node.id.name, node, true);
+        }
+        this.skip();
+        return;
+      }
+      switch (node.type) {
+        case "VariableDeclarator": {
+          const plain = node.id.type === "Identifier";
+          for (const name of names(node.id)) {
+            write(name, node.init, plain);
+          }
+          break;
+        }
+        case "AssignmentExpression": {
+          const plain =
+            node.left.type === "Identifier" && node.operator === "=";
+          for (const name of names(node.left)) {
+            write(name, node.right, plain, false);
+          }
+          break;
+        }
+        case "UpdateExpression":
+          if (node.argument.type === "Identifier") {
+            write(node.argument.name, null, false, false);
+          }
+          break;
+        // for (const x of xs): x is given values the declaration does not show.
+        case "ForInStatement":
+        case "ForOfStatement":
+          for (const name of names(node.left?.declarations?.[0]?.id ?? node.left)) {
+            write(name, null, false, node.left?.type === "VariableDeclaration");
+          }
+          break;
+        case "CatchClause":
+          for (const name of names(node.param)) {
+            write(name, null, false);
+          }
+          break;
+      }
+    },
+  });
+
+  for (const [name, binding] of scope) {
+    binding.constant = writes.get(name) === 1 && binding.values.length === 1;
+  }
+  return scope;
+};
+
+/**
+ * What a name is bound to where it is used: the nearest function around it
+ * that binds it. `around` is the path from the program down to the use.
+ */
+export const lookup = (
+  name: string,
+  around: N[]
+): { binding: Binding; around: N[] } | undefined => {
+  for (let i = around.length - 1; i >= 0; i--) {
+    const node = around[i];
+    if (!isFunction(node) && node.type !== "Program") {
+      continue;
+    }
+    const binding = scopeOf(node).get(name);
+    if (binding) {
+      return { binding, around: around.slice(0, i + 1) };
+    }
+  }
+  return undefined;
+};
+
+/** Whether a function around the use declares the name, so it is not the global. */
+export const declared = (name: string, around: N[]): boolean =>
+  around.some(
+    (node) =>
+      (isFunction(node) || node.type === "Program") &&
+      scopeOf(node).get(name)?.declared
+  );
+
+/** The value a name always has, or nothing. */
+export const constantOf = (
+  node: N,
+  around: N[]
+): { value: N; around: N[] } | undefined => {
+  node = unwrap(node);
+  if (node?.type !== "Identifier") {
+    return undefined;
+  }
+  const found = lookup(node.name, around);
+  return found?.binding.constant
+    ? { value: unwrap(found.binding.values[0]), around: found.around }
+    : undefined;
+};
+
+/** The value of a key in an object literal. */
+export const field = (object: N, ...keys: string[]): N | undefined => {
+  object = unwrap(object);
+  if (object?.type !== "ObjectExpression") {
+    return undefined;
+  }
+  for (const property of object.properties) {
+    if (property.type === "Property" && keys.includes(propertyName(property) ?? "")) {
+      return property.value;
+    }
+  }
+  return undefined;
+};
+
+/** The keys of an object literal, `...` for what it spreads in. */
+export const keysOf = (object: N): string[] | undefined => {
+  object = unwrap(object);
+  if (object?.type !== "ObjectExpression") {
+    return undefined;
+  }
+  return object.properties.map((property: N) =>
+    property.type === "Property" ? propertyName(property) ?? "[]" : "..."
+  );
+};
+
+export interface Resolved {
+  text: string;
+  /** Some of the text was written in the code, not all of it stands for a value. */
+  literal: boolean;
+  /** A name was replaced by the value it always has. */
+  resolved: boolean;
+}
+
+const PASS_THROUGH =
+  /^(encodeURIComponent|encodeURI|String|decodeURIComponent|decodeURI|escape)$/;
+
+/**
+ * The string an expression builds, as far as the file says: literals,
+ * templates, `+`, `concat`, `join`, and names that always hold one value.
+ * What is not known becomes `hole(name)`.
+ */
+export const resolve = (
+  node: N,
+  around: N[],
+  hole: (name: string) => string = (name) => `{${name}}`,
+  depth = 0
+): Resolved => {
+  node = unwrap(node);
+  const unknown = (name: string): Resolved => ({
+    text: hole(name),
+    literal: false,
+    resolved: false,
+  });
+  const join = (parts: Resolved[], separator = ""): Resolved => ({
+    text: parts.map((part) => part.text).join(separator),
+    literal: parts.some((part) => part.literal) || (separator !== "" && parts.length > 1),
+    resolved: parts.some((part) => part.resolved),
+  });
+  const inner = (child: N, from = around) => resolve(child, from, hole, depth + 1);
+
+  if (!node || depth > 8) {
+    return unknown("");
+  }
+
+  switch (node.type) {
+    case "Literal":
+      return typeof node.value === "string" || typeof node.value === "number"
+        ? { text: String(node.value), literal: node.value !== "", resolved: false }
+        : unknown("");
+    case "TemplateLiteral": {
+      const parts: Resolved[] = [];
+      node.quasis.forEach((quasi: N, i: number) => {
+        const text = quasi.value.cooked ?? quasi.value.raw;
+        parts.push({ text, literal: text !== "", resolved: false });
+        if (i < node.expressions.length) {
+          parts.push(inner(node.expressions[i]));
+        }
+      });
+      return join(parts);
+    }
+    case "BinaryExpression":
+      if (node.operator === "+") {
+        return join([inner(node.left), inner(node.right)]);
+      }
+      break;
+    case "Identifier": {
+      const constant = constantOf(node, around);
+      if (constant && !isFunction(constant.value)) {
+        const value = inner(constant.value, constant.around);
+        if (value.literal) {
+          return { ...value, resolved: true };
+        }
+      }
+      return unknown(node.name);
+    }
+    case "MemberExpression": {
+      const property = propertyName(node);
+      // const api = { base: "/api" }; api.base
+      const object = constantOf(node.object, around);
+      const value = property && object && field(object.value, property);
+      if (value) {
+        const resolved = inner(value, object!.around);
+        if (resolved.literal) {
+          return { ...resolved, resolved: true };
+        }
+      }
+      return unknown(property ?? "");
+    }
+    case "ConditionalExpression": {
+      const first = inner(node.consequent);
+      return first.literal ? first : inner(node.alternate);
+    }
+    case "LogicalExpression": {
+      const left = inner(node.left);
+      return left.literal ? left : inner(node.right);
+    }
+    case "CallExpression": {
+      const callee = unwrap(node.callee);
+      const method = callee.type === "MemberExpression" && propertyName(callee);
+      if (method === "concat") {
+        return join([inner(callee.object), ...node.arguments.map((a: N) => inner(a))]);
+      }
+      const object = method && unwrap(callee.object);
+      if (method === "join" && object.type === "ArrayExpression") {
+        return join(
+          object.elements.map((element: N) => inner(element)),
+          stringOf(node.arguments[0]) ?? ","
+        );
+      }
+      if (method === "toString" || method === "trim") {
+        return inner(callee.object);
+      }
+      if (callee.type === "Identifier" && PASS_THROUGH.test(callee.name)) {
+        return inner(node.arguments[0]);
+      }
+      return unknown(method || callee.name || "");
+    }
+  }
+  return unknown("");
+};
+
+interface Tree {
+  parents: WeakMap<object, N>;
+  /** Functions held under a property name: methods, and functions in object literals. */
+  methods: Map<string, N[]>;
+}
+
+const trees = new WeakMap<object, Tree>();
+
+/** Parents and methods of a whole file, built the first time one is asked for. */
+const treeOf = (ast: N): Tree => {
+  let tree = trees.get(ast);
+  if (tree) {
+    return tree;
+  }
+  tree = { parents: new WeakMap(), methods: new Map() };
+  trees.set(ast, tree);
+
+  const method = (name: string | undefined, fn: N) => {
+    fn = unwrap(fn);
+    if (name && isFunction(fn)) {
+      tree!.methods.set(name, [...(tree!.methods.get(name) ?? []), fn]);
+    }
+  };
+
+  walk(ast, {
+    enter(node: N, parent: N) {
+      if (parent) {
+        tree!.parents.set(node, parent);
+      }
+      switch (node.type) {
+        case "MethodDefinition":
+        case "Property":
+        case "PropertyDefinition":
+          method(propertyName(node), node.value);
+          break;
+        case "AssignmentExpression":
+          if (node.left.type === "MemberExpression") {
+            method(propertyName(node.left), node.right);
+          }
+          break;
+      }
+    },
+  });
+  return tree;
+};
+
+/** The path from the program down to a node, the node included. */
+export const pathTo = (ast: N, node: N): N[] => {
+  const { parents } = treeOf(ast);
+  const path = [node];
+  for (let parent = parents.get(node); parent; parent = parents.get(parent)) {
+    path.unshift(parent);
+  }
+  return path;
+};
+
+/**
+ * The function an expression stands for, when the file says which: written in
+ * place, a name bound once, `this.handle` when one method has that name, and
+ * the same behind `.bind()` or a wrapper as `useCallback(fn)`.
+ */
+export const functionOf = (ast: N, node: N, around: N[]): N | undefined => {
+  node = unwrap(node);
+  if (!node) {
+    return undefined;
+  }
+  if (isFunction(node)) {
+    return node;
+  }
+  if (node.type === "Identifier") {
+    const constant = constantOf(node, around);
+    return constant && isFunction(constant.value) ? constant.value : undefined;
+  }
+  if (node.type === "MemberExpression") {
+    const found = treeOf(ast).methods.get(propertyName(node) ?? "");
+    return found?.length === 1 ? found[0] : undefined;
+  }
+  if (node.type === "CallExpression") {
+    const callee = unwrap(node.callee);
+    if (callee.type === "MemberExpression" && propertyName(callee) === "bind") {
+      return functionOf(ast, callee.object, around);
+    }
+    return functionOf(ast, node.arguments[0], around);
+  }
+  return undefined;
+};
+
+/**
+ * Walks a subtree with the path from the program down to each node, the node
+ * last. `above` is the path to the root's parent. Returning false skips a
+ * node's children.
+ */
+export const walkPath = (
+  root: N,
+  above: N[],
+  visit: (node: N, path: N[]) => void | false
+) => {
+  const path = [...above];
+  walk(root, {
+    enter(node: N) {
+      path.push(node);
+      if (visit(node, path) === false) {
+        path.pop();
+        this.skip();
+      }
+    },
+    leave(node: N) {
+      if (path[path.length - 1] === node) {
+        path.pop();
+      }
+    },
+  });
+};
+
+/** An identifier that reads a value: not a property's name, not a key. */
+export const isRead = (node: N, parent: N): boolean => {
+  if (node.type !== "Identifier") {
+    return false;
+  }
+  switch (parent?.type) {
+    case "MemberExpression":
+      return parent.object === node || parent.computed;
+    case "Property":
+    case "PropertyDefinition":
+    case "MethodDefinition":
+      return parent.value === node || (parent.computed && parent.key === node);
+  }
+  return true;
+};

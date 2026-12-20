@@ -16,6 +16,8 @@ export interface AnalyzerParams {
   ast: Program;
   source: string;
   filePath: string;
+  /** Line and column of an offset in `source`. */
+  position: (offset: number) => Position;
 }
 
 export type Analyzer = (

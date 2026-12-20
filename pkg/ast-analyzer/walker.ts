@@ -24,11 +24,19 @@ export type Visitor = {
   ) => void;
 };
 
-function getPosition(
-  source: string,
-  pos: number,
-  lineOffsets: number[]
-): Position {
+/** Line and column of an offset, for nodes read outside the walk below. */
+export function positions(sourceCode: string): (pos: number) => Position {
+  const lineOffsets: number[] = [0]; // First line starts at position 0
+  for (let i = 0; i < sourceCode.length; i++) {
+    if (sourceCode[i] === "\n") {
+      lineOffsets.push(i + 1);
+    }
+  }
+  lineOffsets.push(sourceCode.length + 1); // Add sentinel value
+  return (pos) => getPosition(pos, lineOffsets);
+}
+
+function getPosition(pos: number, lineOffsets: number[]): Position {
   // Binary search to find the line number
   let low = 0;
   let high = lineOffsets.length - 1;
@@ -56,25 +64,17 @@ function getPosition(
 export function ancestors(
   sourceCode: string,
   node: OxcNode,
-  visitors: Visitor
+  visitors: Visitor,
+  position = positions(sourceCode)
 ) {
   const ancestors: NodeWithLoc[] = [];
-
-  // Precompute line offsets
-  const lineOffsets: number[] = [0]; // First line starts at position 0
-  for (let i = 0; i < sourceCode.length; i++) {
-    if (sourceCode[i] === "\n") {
-      lineOffsets.push(i + 1);
-    }
-  }
-  lineOffsets.push(sourceCode.length + 1); // Add sentinel value
 
   // Add loc property to the node if it doesn't exist
   const nodeWithLoc = node as NodeWithLoc;
   if (!nodeWithLoc.loc) {
     nodeWithLoc.loc = {
-      start: getPosition(sourceCode, node.start, lineOffsets),
-      end: getPosition(sourceCode, node.end, lineOffsets),
+      start: position(node.start),
+      end: position(node.end),
     };
   }
 
@@ -88,8 +88,8 @@ export function ancestors(
         const nodeWithLoc = node as NodeWithLoc;
         if (!nodeWithLoc.loc) {
           nodeWithLoc.loc = {
-            start: getPosition(sourceCode, node.start, lineOffsets),
-            end: getPosition(sourceCode, node.end, lineOffsets),
+            start: position(node.start),
+            end: position(node.end),
           };
         }
         ancestors.push(nodeWithLoc);

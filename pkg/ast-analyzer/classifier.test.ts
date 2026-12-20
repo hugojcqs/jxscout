@@ -15,7 +15,6 @@ describe("classifyFileName", () => {
     expect(classifyFileName("vendor.bundle.js")).toBe("vendor");
     expect(classifyFileName("chunk-2d0c.js")).toBe("vendor");
     expect(classifyFileName("main-app.js")).toBe("vendor");
-    expect(classifyFileName("_app-4c5de.js")).toBe("vendor");
     expect(classifyFileName("_buildManifest.js")).toBe("vendor");
   });
 
@@ -31,10 +30,16 @@ describe("classifyFileName", () => {
     expect(classifyFileName("node_modules_axios_index.js")).toBe("vendor");
   });
 
-  it("classifies hashed/content chunks as vendor", () => {
-    expect(classifyFileName("123-0abcd123.js")).toBe("vendor");
-    expect(classifyFileName("0abcd1234.js")).toBe("vendor");
-    expect(classifyFileName("0abcd12-1fabcde3.js")).toBe("vendor");
+  it("does not guess at chunks named by a hash", () => {
+    expect(classifyFileName("123-0abcd123.js")).toBe("unknown");
+    expect(classifyFileName("0abcd1234.js")).toBe("unknown");
+    expect(classifyFileName("0abcd12-1fabcde3.js")).toBe("unknown");
+  });
+
+  it("classifies a Next.js route's chunk as app, whatever its name", () => {
+    expect(classifyFileName("/_next/static/chunks/pages/_app-4c5de.js")).toBe("app");
+    expect(classifyFileName("/_next/static/chunks/pages/404-26948649e5c1ab2f.js")).toBe("app");
+    expect(classifyFileName("/_next/static/chunks/app/admin/page-0abcd1234.js")).toBe("app");
   });
 
   it("classifies inline scripts", () => {

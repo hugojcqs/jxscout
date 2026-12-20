@@ -1482,7 +1482,7 @@ const SECRET_PATTERNS = [
     name: "Google (GCP) Service Account",
     regex: new RegExp('"type": "service_account"'),
   },
-  { name: "Google API Key", regex: new RegExp("AIza[0-9a-z-_]{35}") },
+  { name: "Google API Key", regex: new RegExp("AIza[0-9A-Za-z_-]{35}") },
   {
     name: "Google Calendar URI",
     regex: new RegExp(
@@ -2970,8 +2970,8 @@ const SECRET_PATTERNS = [
     name: "Stripe API key - 3",
     regex: new RegExp("stripe[sk|rk]_live_[0-9a-zA-Z]{24}"),
   },
-  { name: "Stripe Public Live Key", regex: new RegExp("pk_live_[0-9a-z]{24}") },
-  { name: "Stripe Public Test Key", regex: new RegExp("pk_test_[0-9a-z]{24}") },
+  { name: "Stripe Public Live Key", regex: new RegExp("pk_live_[0-9a-zA-Z]{24,}") },
+  { name: "Stripe Public Test Key", regex: new RegExp("pk_test_[0-9a-zA-Z]{24,}") },
   {
     name: "Stripe Restriced Key",
     regex: new RegExp("rk_(?:live|test)_[0-9a-zA-Z]{24}"),
@@ -5731,6 +5731,26 @@ const SECRET_PATTERNS = [
     name: "zopim_account_key",
     regex: new RegExp("zopim[_-]?account[_-]?key(=| =|:| :)"),
   },
+  {
+    name: "JSON Web Token",
+    regex: new RegExp(
+      "\\beyJ[A-Za-z0-9_-]{8,}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}"
+    ),
+  },
+  {
+    name: "Basic Authorization",
+    regex: new RegExp("^Basic [A-Za-z0-9+/]{12,}={0,2}$"),
+  },
+  {
+    name: "AWS Cognito User Pool",
+    regex: new RegExp("\\b[a-z]{2}-[a-z]+-\\d_[A-Za-z0-9]{9}\\b"),
+  },
+  {
+    name: "AWS Cognito Identity Pool",
+    regex: new RegExp(
+      "\\b[a-z]{2}-[a-z]+-\\d:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b"
+    ),
+  },
 ];
 
 export const SECRETS_ANALYZER_NAME = "secrets";
@@ -5762,6 +5782,9 @@ const secretsAnalyzerBuilder = (
         node.start
       ).replace(/['"`]\s*$/, "");
 
+      // Several rules know the same key: one row for the string, named by each rule that kept it.
+      let found: AnalyzerMatch | undefined;
+
       for (const pattern of SECRET_PATTERNS) {
         if (pattern.regex.test(node.value)) {
           const eval_result = evaluateSecretCandidate(
@@ -5776,6 +5799,11 @@ const secretsAnalyzerBuilder = (
           if (!eval_result.keep) {
             continue;
           }
+          const type = `secret-type-${pattern.name.toLowerCase().replace(/\s+/g, "-")}`;
+          if (found) {
+            found.tags[type] = true;
+            continue;
+          }
 
           const match: AnalyzerMatch = {
             filePath: args.filePath,
@@ -5785,8 +5813,7 @@ const secretsAnalyzerBuilder = (
             end: node.loc.end,
             tags: {
               secret: true,
-              [`secret-type-${pattern.name.toLowerCase().replace(/\s+/g, "-")}`]:
-                true,
+              [type]: true,
             },
             extra: {
               confidence: eval_result.confidence,
@@ -5794,6 +5821,7 @@ const secretsAnalyzerBuilder = (
             },
           };
 
+          found = match;
           matchesReturn.push(match);
         }
       }

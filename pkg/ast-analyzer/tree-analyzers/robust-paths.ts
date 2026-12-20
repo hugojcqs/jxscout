@@ -2,6 +2,7 @@ import { Node } from "acorn";
 import { Analyzer, AnalyzerMatch, AnalyzerParams } from "../types";
 import { Visitor } from "../walker";
 import path from "path";
+import { resolve } from "../scope";
 
 const COMMON_MIME_TYPES = new Set([
   "application/json",
@@ -324,6 +325,10 @@ function isValidPath(value: string): boolean {
     return false;
   }
 
+  if (isMimeType(value)) {
+    return false;
+  }
+
   // Check if path contains at least one letter
   if (!/[a-zA-Z]/.test(value)) {
     return false;
@@ -465,17 +470,6 @@ function getFileExtension(url: URL | null): string | null {
   return FILE_EXTENSIONS.has(extension) ? extension.replace(".", "") : null;
 }
 
-function processTemplateLiteral(template: string): string {
-  return template.replace(/\${[^}]+}/g, "EXPR");
-}
-
-interface BinaryExpression extends Node {
-  type: "BinaryExpression";
-  operator: string;
-  left: Node;
-  right: Node;
-}
-
 interface CallExpression extends Node {
   type: "CallExpression";
   callee: {
@@ -491,38 +485,6 @@ interface CallExpression extends Node {
 interface Literal extends Node {
   type: "Literal";
   value: string;
-}
-
-function processStringConcatenation(node: Node): string {
-  if (
-    node.type === "BinaryExpression" &&
-    (node as BinaryExpression).operator === "+"
-  ) {
-    const binaryNode = node as BinaryExpression;
-    const left = processStringConcatenation(binaryNode.left);
-    const right = processStringConcatenation(binaryNode.right);
-    return left + right;
-  } else if (node.type === "CallExpression") {
-    const callNode = node as CallExpression;
-    if (
-      callNode.callee.type === "MemberExpression" &&
-      callNode.callee.property.name === "concat"
-    ) {
-      const base = processStringConcatenation(callNode.callee.object);
-      const args = callNode.arguments
-        .map((arg) =>
-          arg.type === "Literal" ? (arg as Literal).value : "EXPR"
-        )
-        .join("");
-      return base + args;
-    }
-  } else if (
-    node.type === "Literal" &&
-    typeof (node as Literal).value === "string"
-  ) {
-    return (node as Literal).value;
-  }
-  return "EXPR";
 }
 
 function createPathMatch(
@@ -634,10 +596,55 @@ function createPathMatch(
   };
 }
 
+// A media type has the shape of a relative path; a file extension is what tells a path from it.
+const MIME_TYPE =
+  /^(application|audio|video|image|text|font|model|multipart|message|chemical|x-conference|x-shader|x-world)\/[\w.+-]+(\s*;.*)?$/i;
+
+function isMimeType(value: string): boolean {
+  return (
+    MIME_TYPE.test(value) &&
+    !FILE_EXTENSIONS.has(path.extname(value.split(";")[0]).toLowerCase())
+  );
+}
+
 const robustPathsAnalyzerBuilder = (
   args: AnalyzerParams,
   matchesReturn: AnalyzerMatch[]
 ): Visitor => {
+  /**
+   * A path the code builds: names that always hold one string are replaced
+   * by it, the rest reads EXPR. `shown` keeps the names, for the reader.
+   */
+  const built = (node: Node, ancestors: Node[]): boolean => {
+    const processed = resolve(node, ancestors, () => "EXPR");
+    if (!isValidPath(processed.text)) {
+      return false;
+    }
+    const shown = processed.resolved
+      ? resolve(node, ancestors, (name) => `\${${name}}`).text
+      : node.type === "TemplateLiteral"
+        ? args.source.slice(node.start, node.end).replaceAll("`", "")
+        : processed.text;
+    const match = createPathMatch(args, node, shown, true, processed.text);
+    if (processed.resolved) {
+      match.tags["resolved"] = true;
+    }
+    matchesReturn.push(match);
+    return true;
+  };
+
+  /** One row for a concatenation: its whole, or the parts of it that are paths when the whole is not. */
+  const concatenated = (node: Node, ancestors: Node[]) => {
+    if (built(node, ancestors) || node.type !== "BinaryExpression") {
+      return;
+    }
+    for (const side of [(node as any).left, (node as any).right]) {
+      if (side.type === "BinaryExpression" && side.operator === "+") {
+        concatenated(side, ancestors);
+      }
+    }
+  };
+
   return {
     Literal(node, ancestors) {
       if (!node.loc || typeof (node as Literal).value !== "string") {
@@ -654,48 +661,41 @@ const robustPathsAnalyzerBuilder = (
       }
     },
 
-    TemplateLiteral(node) {
-      if (!node.loc) {
-        return;
-      }
-
-      // Get the raw template literal value and process expressions
-      const rawValue = args.source
-        .slice(node.start, node.end)
-        .replaceAll("`", "");
-      const processedValue = processTemplateLiteral(rawValue);
-
-      if (isValidPath(processedValue)) {
-        matchesReturn.push(
-          createPathMatch(args, node, rawValue, true, processedValue)
-        );
+    TemplateLiteral(node, ancestors) {
+      if (node.loc) {
+        built(node, ancestors);
       }
     },
 
-    BinaryExpression(node) {
-      const binaryNode = node as BinaryExpression;
-      if (binaryNode.operator === "+") {
-        const processedValue = processStringConcatenation(node);
-        if (isValidPath(processedValue)) {
-          matchesReturn.push(
-            createPathMatch(args, node, processedValue, false, processedValue)
-          );
-        }
-      }
-    },
-
-    CallExpression(node) {
-      const callNode = node as CallExpression;
+    BinaryExpression(node, ancestors) {
+      const parent = ancestors[ancestors.length - 2] as any;
       if (
-        callNode.callee.type === "MemberExpression" &&
-        callNode.callee.property.name === "concat"
+        (node as any).operator === "+" &&
+        !(parent?.type === "BinaryExpression" && parent.operator === "+")
       ) {
-        const processedValue = processStringConcatenation(node);
-        if (isValidPath(processedValue)) {
-          matchesReturn.push(
-            createPathMatch(args, node, processedValue, false, processedValue)
-          );
-        }
+        concatenated(node, ancestors);
+      }
+    },
+
+    CallExpression(node, ancestors) {
+      const callee = (node as CallExpression).callee;
+      const parent = ancestors[ancestors.length - 2] as any;
+      const grand = ancestors[ancestors.length - 3] as any;
+      // "a/".concat(b, "/c").concat(d): the outer call is the whole path.
+      const chained =
+        parent?.type === "MemberExpression" &&
+        parent.object === node &&
+        parent.property.name === "concat" &&
+        grand?.type === "CallExpression" &&
+        grand.callee === parent;
+      if (
+        callee.type === "MemberExpression" &&
+        ((callee.property.name === "concat" && !chained) ||
+          // ["api", "v3"].join("/")
+          (callee.property.name === "join" &&
+            (callee.object as any).type === "ArrayExpression"))
+      ) {
+        built(node, ancestors);
       }
     },
   };

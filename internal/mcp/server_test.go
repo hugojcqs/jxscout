@@ -169,12 +169,17 @@ func TestPipeline(t *testing.T) {
 <script src="/load.php?load=a"></script><script src="/load.php?load=b"></script>
 <script src="/static/gone.js"></script><script src="/static/terse.js"></script>
 <script src="https://cdn.other.test/lib.js"></script></head>
-<body><script>fetch("/api/from-inline");</script></body></html>`)
+<body><script>fetch("/api/from-inline");</script>
+<script id="__NEXT_DATA__" type="application/json">{"buildId": "b1", "props": {"api": "/api/from-island"}}</script></body></html>`)
 	})
 	mux.HandleFunc("/static/app.js", func(w http.ResponseWriter, r *http.Request) {
 		cookies = append(cookies, r.Header.Get("Cookie"))
 		w.Header().Set("Content-Type", "application/javascript")
-		fmt.Fprint(w, "function load(){new Worker(\"/static/worker.js\");import(\"./lazy.js\");return fetch(\"/api/from-bundle\")}\n//# sourceMappingURL=app.js.map\n")
+		fmt.Fprint(w, "function load(){new Worker(\"/static/worker.js\");import(\"./lazy.js\");return fetch(\"/api/from-bundle\")}\n"+
+			"const API=\"/api/v2\";function refund(id){return fetch(`${API}/orders/${id}/refund`,{method:\"POST\"})}\n"+
+			"function show(){document.body.innerHTML=decodeURIComponent(location.hash)}\n"+
+			"window.addEventListener(\"message\",function(e){eval(e.data.code)});\n"+
+			"//# sourceMappingURL=app.js.map\n")
 	})
 	// The same path, two scripts: the query chooses.
 	mux.HandleFunc("/load.php", func(w http.ResponseWriter, r *http.Request) {
@@ -208,8 +213,12 @@ func TestPipeline(t *testing.T) {
 	mux.HandleFunc("/static/app.js.map", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{
 			"version": 3, "names": []string{}, "mappings": "AAAA",
-			"sources":        []string{"src/api.ts", "a/.:./.:./.:./.:./.:./.:./ESCAPED.txt"},
-			"sourcesContent": []string{"export const users = \"/api/from-source\";\n", "escaped"},
+			"sources": []string{"src/api.ts", "src/View.vue", "a/.:./.:./.:./.:./.:./.:./ESCAPED.txt"},
+			"sourcesContent": []string{
+				"export const users = \"/api/from-source\";\n",
+				"<template><p v-html=\"note\"></p></template>\n<script>\nexport default { mounted() { fetch(\"/api/from-component\") } }\n</script>\n",
+				"escaped",
+			},
 		})
 	})
 	target := httptest.NewServer(mux)
@@ -250,7 +259,7 @@ func TestPipeline(t *testing.T) {
 	if failures := overview["last_failures"].([]any); len(failures) > 0 {
 		t.Errorf("events failed: %v", failures)
 	}
-	for kind, want := range map[string]float64{"html": 1, "inline": 1, "source": 1} {
+	for kind, want := range map[string]float64{"html": 1, "inline": 2, "source": 2} {
 		if got := overview["files"].(map[string]any)[kind]; got != want {
 			t.Errorf("want %v %s files, got %v", want, kind, got)
 		}
@@ -265,9 +274,22 @@ func TestPipeline(t *testing.T) {
 	for _, want := range []string{
 		"/api/from-bundle", "/api/from-inline", "/api/from-source",
 		"/api/from-load-a", "/api/from-load-b", "/api/from-lazy", "/api/from-original", "/api/from-manifest",
+		"/api/from-island", "/api/from-component",
 	} {
 		if !strings.Contains(found, want) {
 			t.Errorf("%s is missing from the matches: %s", want, found)
+		}
+	}
+
+	// What the analyzers work out, as a hunter asks for it: by analyzer and by tag.
+	for name, query := range map[string]map[string]any{
+		"a request with its constant resolved": {"analyzer": []string{"request"}, "value": "POST /api/v2/orders/*/refund"},
+		"a sink fed by the URL":                {"analyzer": []string{"sink"}, "tag": "tainted", "value": "*innerHTML*"},
+		"a message handler with no check":      {"analyzer": []string{"message-listener"}, "tag": "origin-none"},
+		"a sink in a component's template":     {"analyzer": []string{"sink"}, "value": "*v-html*"},
+	} {
+		if answer := call(t, s, "matches", query); answer["count"] == float64(0) {
+			t.Errorf("%s was not found: %v; all matches: %v", name, answer, call(t, s, "matches", map[string]any{"analyzer": query["analyzer"]})["items"])
 		}
 	}
 
@@ -278,14 +300,16 @@ func TestPipeline(t *testing.T) {
 		outcomes[strings.TrimPrefix(f["url"].(string), target.URL)] = f["outcome"].(string)
 	}
 	for url, want := range map[string]string{
-		"/static/app.js?v=1":            "saved",
-		"/static/worker.js":             "http_404",
-		"/static/gone.js":               "not_javascript",
-		"/static/terse.js":              "saved",
-		"/asset-manifest.json":          "parsed",
-		"/ngsw.json":                    "http_404",
-		"/static/main.css":              "",
-		"https://cdn.other.test/lib.js": "out_of_scope",
+		"/static/app.js?v=1":   "saved",
+		"/static/worker.js":    "http_404",
+		"/static/gone.js":      "not_javascript",
+		"/static/terse.js":     "saved",
+		"/asset-manifest.json": "parsed",
+		"/ngsw.json":           "http_404",
+		// Placed by the build id the page's state gives.
+		"/_next/static/b1/_buildManifest.js": "http_404",
+		"/static/main.css":                   "",
+		"https://cdn.other.test/lib.js":      "out_of_scope",
 	} {
 		if outcomes[url] != want {
 			t.Errorf("fetch of %s: want %q, got %q", url, want, outcomes[url])

@@ -1,0 +1,375 @@
+[
+  {
+    "filePath": "1.js",
+    "analyzerName": "message-listener",
+    "value": "$(window).on(\"message\", function (e) { $(\"#o\").html(e.originalEvent.data); })",
+    "start": {
+      "line": 14,
+      "column": 0
+    },
+    "end": {
+      "line": 14,
+      "column": 77
+    },
+    "tags": {
+      "origin-none": true,
+      "target-window": true,
+      "handler-sink": true,
+      "tainted": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "receiver": "window",
+      "target": "window",
+      "handler": "resolved",
+      "origin": "none",
+      "sinks": [
+        {
+          "sink": "html",
+          "kind": "html",
+          "line": 14,
+          "from": "message"
+        }
+      ]
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "message-listener",
+    "value": "addEventListener(\"message\", onMsg)",
+    "start": {
+      "line": 9,
+      "column": 0
+    },
+    "end": {
+      "line": 9,
+      "column": 34
+    },
+    "tags": {
+      "origin-none": true,
+      "target-window": true,
+      "handler-sink": true,
+      "tainted": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "receiver": "",
+      "target": "window",
+      "handler": "resolved",
+      "origin": "none",
+      "source_checked": true,
+      "reads": [
+        "code"
+      ],
+      "sinks": [
+        {
+          "sink": "eval",
+          "kind": "code",
+          "line": 8,
+          "from": "message"
+        }
+      ]
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "message-listener",
+    "value": "window.addEventListener(\"message\", (e) => { el.innerHTML = e.data.html; })",
+    "start": {
+      "line": 1,
+      "column": 0
+    },
+    "end": {
+      "line": 1,
+      "column": 74
+    },
+    "tags": {
+      "origin-none": true,
+      "target-window": true,
+      "handler-sink": true,
+      "tainted": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "receiver": "window",
+      "target": "window",
+      "handler": "resolved",
+      "origin": "none",
+      "reads": [
+        "html"
+      ],
+      "sinks": [
+        {
+          "sink": "innerHTML",
+          "kind": "html",
+          "line": 1,
+          "from": "message"
+        }
+      ]
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "message-listener",
+    "value": "window.addEventListener(\"message\", (e) => { if (!/^https:\\/\\/.*example\\.com$/.test(e.origin)) return; go(e.data); })",
+    "start": {
+      "line": 4,
+      "column": 0
+    },
+    "end": {
+      "line": 4,
+      "column": 116
+    },
+    "tags": {
+      "origin-checked": true,
+      "target-window": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "receiver": "window",
+      "target": "window",
+      "handler": "resolved",
+      "origin": "checked",
+      "origin_checks": [
+        {
+          "kind": "regex",
+          "text": "/^https:\\/\\/.*example\\.com$/.test(e.origin)"
+        }
+      ]
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "message-listener",
+    "value": "window.addEventListener(\"message\", (e) => { if (!ALLOWED.includes(e.origin)) return; go(e.data); })",
+    "start": {
+      "line": 5,
+      "column": 0
+    },
+    "end": {
+      "line": 5,
+      "column": 99
+    },
+    "tags": {
+      "origin-checked": true,
+      "target-window": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "receiver": "window",
+      "target": "window",
+      "handler": "resolved",
+      "origin": "checked",
+      "origin_checks": [
+        {
+          "kind": "strict",
+          "text": "ALLOWED.includes(e.origin)"
+        }
+      ]
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "message-listener",
+    "value": "window.addEventListener(\"message\", (e) => { if (e.origin !== \"https://a.example\") return; run(e.data.cmd); })",
+    "start": {
+      "line": 2,
+      "column": 0
+    },
+    "end": {
+      "line": 2,
+      "column": 109
+    },
+    "tags": {
+      "origin-checked": true,
+      "target-window": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "receiver": "window",
+      "target": "window",
+      "handler": "resolved",
+      "origin": "checked",
+      "origin_checks": [
+        {
+          "kind": "strict",
+          "text": "e.origin !== \"https://a.example\""
+        }
+      ],
+      "reads": [
+        "cmd"
+      ]
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "message-listener",
+    "value": "window.addEventListener(\"message\", (e) => { if (e.origin.indexOf(\"example.com\") === -1) return; go(e.data); })",
+    "start": {
+      "line": 3,
+      "column": 0
+    },
+    "end": {
+      "line": 3,
+      "column": 110
+    },
+    "tags": {
+      "origin-weak": true,
+      "target-window": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "receiver": "window",
+      "target": "window",
+      "handler": "resolved",
+      "origin": "weak",
+      "origin_checks": [
+        {
+          "kind": "substring",
+          "text": "e.origin.indexOf(\"example.com\")"
+        }
+      ]
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "message-listener",
+    "value": "window.addEventListener(\"message\", externalHandler)",
+    "start": {
+      "line": 10,
+      "column": 0
+    },
+    "end": {
+      "line": 10,
+      "column": 51
+    },
+    "tags": {
+      "origin-unknown": true,
+      "target-window": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "receiver": "window",
+      "target": "window",
+      "handler": "unresolved",
+      "origin": "unknown"
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "message-listener",
+    "value": "window.addEventListener(\"message\", this.handle.bind(this))",
+    "start": {
+      "line": 7,
+      "column": 26
+    },
+    "end": {
+      "line": 7,
+      "column": 84
+    },
+    "tags": {
+      "origin-none": true,
+      "target-window": true,
+      "handler-sink": true,
+      "tainted": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "receiver": "window",
+      "target": "window",
+      "handler": "resolved",
+      "origin": "none",
+      "reads": [
+        "html"
+      ],
+      "sinks": [
+        {
+          "sink": "document.write",
+          "kind": "html",
+          "line": 7,
+          "from": "message"
+        }
+      ]
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "message-listener",
+    "value": "window.onmessage = function ({ data, origin }) { if (origin === \"https://a.example\") location.href = data.url; }",
+    "start": {
+      "line": 6,
+      "column": 0
+    },
+    "end": {
+      "line": 6,
+      "column": 112
+    },
+    "tags": {
+      "origin-checked": true,
+      "target-window": true,
+      "handler-sink": true,
+      "tainted": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "receiver": "window",
+      "target": "window",
+      "handler": "resolved",
+      "origin": "checked",
+      "origin_checks": [
+        {
+          "kind": "strict",
+          "text": "origin === \"https://a.example\""
+        }
+      ],
+      "reads": [
+        "url"
+      ],
+      "sinks": [
+        {
+          "sink": "location.href",
+          "kind": "navigation",
+          "line": 6,
+          "from": "message"
+        }
+      ]
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "message-listener",
+    "value": "x.addEventListener(\"message\", (e) => { e.source.postMessage(\"ok\", e.origin); el.innerHTML = e.data.a.b; })",
+    "start": {
+      "line": 13,
+      "column": 0
+    },
+    "end": {
+      "line": 13,
+      "column": 106
+    },
+    "tags": {
+      "origin-none": true,
+      "target-unknown": true,
+      "handler-sink": true,
+      "tainted": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "receiver": "x",
+      "target": "unknown",
+      "handler": "resolved",
+      "origin": "none",
+      "reads": [
+        "a.b"
+      ],
+      "sinks": [
+        {
+          "sink": "innerHTML",
+          "kind": "html",
+          "line": 13,
+          "from": "message"
+        }
+      ]
+    }
+  }
+]

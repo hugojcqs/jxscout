@@ -533,90 +533,6 @@
   {
     "filePath": "1.js",
     "analyzerName": "robust-paths",
-    "value": "\"api/\" + abc",
-    "start": {
-      "line": 19,
-      "column": 8
-    },
-    "end": {
-      "line": 19,
-      "column": 20
-    },
-    "tags": {
-      "is-path-only": true,
-      "api": true,
-      "file-category-app": true
-    },
-    "extra": {
-      "pathname": "/api/EXPR"
-    }
-  },
-  {
-    "filePath": "1.js",
-    "analyzerName": "robust-paths",
-    "value": "\"api/\" + abc + \"/foo\"",
-    "start": {
-      "line": 19,
-      "column": 8
-    },
-    "end": {
-      "line": 19,
-      "column": 29
-    },
-    "tags": {
-      "is-path-only": true,
-      "api": true,
-      "file-category-app": true
-    },
-    "extra": {
-      "pathname": "/api/EXPR/foo"
-    }
-  },
-  {
-    "filePath": "1.js",
-    "analyzerName": "robust-paths",
-    "value": "\"api/\".concat(abc, \"/foo\")",
-    "start": {
-      "line": 20,
-      "column": 8
-    },
-    "end": {
-      "line": 20,
-      "column": 34
-    },
-    "tags": {
-      "is-path-only": true,
-      "api": true,
-      "file-category-app": true
-    },
-    "extra": {
-      "pathname": "/api/EXPR/foo"
-    }
-  },
-  {
-    "filePath": "1.js",
-    "analyzerName": "robust-paths",
-    "value": "\"api/\".concat(abc, \"/foo\").concat(def, \"/foo\")",
-    "start": {
-      "line": 20,
-      "column": 8
-    },
-    "end": {
-      "line": 20,
-      "column": 54
-    },
-    "tags": {
-      "is-path-only": true,
-      "api": true,
-      "file-category-app": true
-    },
-    "extra": {
-      "pathname": "/api/EXPR/fooEXPR/foo"
-    }
-  },
-  {
-    "filePath": "1.js",
-    "analyzerName": "robust-paths",
     "value": "\"api/products#asdasd\"",
     "start": {
       "line": 32,
@@ -657,60 +573,6 @@
     "extra": {
       "pathname": "/api/v3"
     }
-  },
-  {
-    "filePath": "1.js",
-    "analyzerName": "robust-paths",
-    "value": "\"application/json\"",
-    "start": {
-      "line": 4,
-      "column": 8
-    },
-    "end": {
-      "line": 4,
-      "column": 26
-    },
-    "tags": {
-      "mime-type": true,
-      "file-category-app": true
-    },
-    "extra": {}
-  },
-  {
-    "filePath": "1.js",
-    "analyzerName": "robust-paths",
-    "value": "\"application/json\"",
-    "start": {
-      "line": 99,
-      "column": 22
-    },
-    "end": {
-      "line": 99,
-      "column": 40
-    },
-    "tags": {
-      "mime-type": true,
-      "file-category-app": true
-    },
-    "extra": {}
-  },
-  {
-    "filePath": "1.js",
-    "analyzerName": "robust-paths",
-    "value": "\"application/ld+json\"",
-    "start": {
-      "line": 103,
-      "column": 22
-    },
-    "end": {
-      "line": 103,
-      "column": 43
-    },
-    "tags": {
-      "mime-type": true,
-      "file-category-app": true
-    },
-    "extra": {}
   },
   {
     "filePath": "1.js",
@@ -1129,42 +991,6 @@
   {
     "filePath": "1.js",
     "analyzerName": "robust-paths",
-    "value": "\"image/png\"",
-    "start": {
-      "line": 101,
-      "column": 22
-    },
-    "end": {
-      "line": 101,
-      "column": 33
-    },
-    "tags": {
-      "mime-type": true,
-      "file-category-app": true
-    },
-    "extra": {}
-  },
-  {
-    "filePath": "1.js",
-    "analyzerName": "robust-paths",
-    "value": "\"multipart/form-data\"",
-    "start": {
-      "line": 102,
-      "column": 22
-    },
-    "end": {
-      "line": 102,
-      "column": 43
-    },
-    "tags": {
-      "mime-type": true,
-      "file-category-app": true
-    },
-    "extra": {}
-  },
-  {
-    "filePath": "1.js",
-    "analyzerName": "robust-paths",
     "value": "\"orders/:orderId/status/456\"",
     "start": {
       "line": 40,
@@ -1181,42 +1007,6 @@
     "extra": {
       "pathname": "/orders/:orderId/status/456"
     }
-  },
-  {
-    "filePath": "1.js",
-    "analyzerName": "robust-paths",
-    "value": "\"text/csv\"",
-    "start": {
-      "line": 100,
-      "column": 22
-    },
-    "end": {
-      "line": 100,
-      "column": 32
-    },
-    "tags": {
-      "mime-type": true,
-      "file-category-app": true
-    },
-    "extra": {}
-  },
-  {
-    "filePath": "1.js",
-    "analyzerName": "robust-paths",
-    "value": "\"text/plain\"",
-    "start": {
-      "line": 5,
-      "column": 8
-    },
-    "end": {
-      "line": 5,
-      "column": 20
-    },
-    "tags": {
-      "mime-type": true,
-      "file-category-app": true
-    },
-    "extra": {}
   },
   {
     "filePath": "1.js",
@@ -1265,14 +1055,14 @@
   {
     "filePath": "1.js",
     "analyzerName": "robust-paths",
-    "value": "${apiBaseUrl}/api/products/${productId}",
+    "value": "api/EXPR/foo",
     "start": {
-      "line": 77,
-      "column": 15
+      "line": 19,
+      "column": 8
     },
     "end": {
-      "line": 77,
-      "column": 56
+      "line": 19,
+      "column": 29
     },
     "tags": {
       "is-path-only": true,
@@ -1280,27 +1070,28 @@
       "file-category-app": true
     },
     "extra": {
-      "pathname": "/EXPR/api/products/EXPR"
+      "pathname": "/api/EXPR/foo"
     }
   },
   {
     "filePath": "1.js",
     "analyzerName": "robust-paths",
-    "value": "${apiBaseUrl}${orderEndpointPath}/${orderId}/status",
+    "value": "api/EXPR/fooEXPR/foo",
     "start": {
-      "line": 81,
-      "column": 15
+      "line": 20,
+      "column": 8
     },
     "end": {
-      "line": 81,
-      "column": 68
+      "line": 20,
+      "column": 54
     },
     "tags": {
       "is-path-only": true,
+      "api": true,
       "file-category-app": true
     },
     "extra": {
-      "pathname": "/EXPREXPR/EXPR/status"
+      "pathname": "/api/EXPR/fooEXPR/foo"
     }
   },
   {
@@ -1321,6 +1112,75 @@
     },
     "extra": {
       "pathname": "/foo/EXPR"
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "robust-paths",
+    "value": "https://api.example.com/api/products/${productId}",
+    "start": {
+      "line": 77,
+      "column": 15
+    },
+    "end": {
+      "line": 77,
+      "column": 56
+    },
+    "tags": {
+      "is-url": true,
+      "api": true,
+      "resolved": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "hostname": "api.example.com",
+      "pathname": "/api/products/EXPR"
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "robust-paths",
+    "value": "https://api.example.com/orders/123/${orderId}/status",
+    "start": {
+      "line": 81,
+      "column": 15
+    },
+    "end": {
+      "line": 81,
+      "column": 68
+    },
+    "tags": {
+      "is-url": true,
+      "api": true,
+      "resolved": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "hostname": "api.example.com",
+      "pathname": "/orders/123/EXPR/status"
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "robust-paths",
+    "value": "https://api.example.com/users/${userId}",
+    "start": {
+      "line": 73,
+      "column": 15
+    },
+    "end": {
+      "line": 73,
+      "column": 59
+    },
+    "tags": {
+      "is-url": true,
+      "api": true,
+      "resolved": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "hostname": "api.example.com",
+      "pathname": "/users/EXPR"
     }
   },
   {

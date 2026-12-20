@@ -256,7 +256,7 @@ func (s *Server) registry() []tool {
 				"host":     texts(hostsHelp),
 				"file":     text(fileHelp),
 				"value":    text(`The matched text as the source has it, quotes included, so start and end with *, any case: "*/api/*".`),
-				"tag":      text(`A tag an analyzer set on the match, as "postmessage-origin-risk".`),
+				"tag":      text(`A tag an analyzer set on the match, as "tainted", "origin-none", "sink-html" or "method-post".`),
 				"unique":   props{"type": "boolean", "default": false, "description": "One item per distinct analyzer and value."},
 			})),
 			readOnly: true,

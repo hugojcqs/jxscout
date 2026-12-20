@@ -1,9 +1,9 @@
 // Deterministic filename-based classification of JS assets into vendor / app
-// / inline. Ported from jsrip (core/classifier.py) — vendor = bundled
+// / inline / unknown. Ported from jsrip (core/classifier.py) — vendor = bundled
 // third-party library code, app = first-party application code worth deeper
 // inspection, inline = scripts inlined into HTML. No content scanning.
 
-export type FileCategory = "vendor" | "app" | "inline";
+export type FileCategory = "vendor" | "app" | "inline" | "unknown";
 
 // Filename prefixes that are bundler/manifest artifacts, not app code.
 // NOTE: compared against the lowercased filename, so keep these lowercase.
@@ -16,8 +16,6 @@ const VENDOR_FILENAME_PREFIXES = [
   "vendor",
   "chunk",
   "main-app",
-  "pages-",
-  "_app-",
   "_buildmanifest",
   "_ssgmanifest",
 ];
@@ -38,9 +36,11 @@ const HEX_HEX_CHUNK_RE = /^[0-9a-f]{6,}[-. ][0-9a-f]{6,}\.js$/i;
 const INLINE_RE = /^inline_/i;
 
 export function classifyFileName(filePath: string): FileCategory {
-  const name = filePath.replace(/\\/g, "/").split("/").pop() || "";
-
+  const normalized = filePath.replace(/\\/g, "/");
+  const name = normalized.split("/").pop() || "";
   if (INLINE_RE.test(name)) return "inline";
+  // Next.js keeps a route's own code under pages/ and app/, whatever the chunk is named: 404-26948649e5c1ab2f.js is the 404 page.
+  if (/\/static\/chunks\/(pages|app)\//.test(normalized)) return "app";
 
   const lower = name.toLowerCase();
   for (const prefix of VENDOR_FILENAME_PREFIXES) {
@@ -49,8 +49,9 @@ export function classifyFileName(filePath: string): FileCategory {
 
   if (NODE_MODULES_RE.test(name)) return "vendor";
   if (VENDOR_NAME_RE.test(name)) return "vendor";
+  // A bundler names a shared chunk by its hash, first-party or not: the name says nothing.
   if (HASH_CHUNK_RE.test(name) || PURE_HASH_RE.test(name) || HEX_HEX_CHUNK_RE.test(name)) {
-    return "vendor";
+    return "unknown";
   }
 
   // Everything else is someone's code — including reversed-sourcemap

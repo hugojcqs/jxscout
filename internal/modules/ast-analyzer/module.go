@@ -177,19 +177,6 @@ func (m *astAnalyzerModule) analyzeAsset(ctx context.Context, asset asset, force
 		return errutil.Wrapf(err, "failed to parse ast analyzer output for %s", asset.Path)
 	}
 
-	// File-level: flag postMessage activity with no origin check anywhere
-	// in the file (ported from jsrip inspector.py).
-	if correlatePostMessageOriginRisk(matches).IsRisk {
-		for i := range matches {
-			if matches[i].AnalyzerName == "postmessage" || matches[i].AnalyzerName == "message-listener" {
-				if matches[i].Tags == nil {
-					matches[i].Tags = map[string]bool{}
-				}
-				matches[i].Tags["postmessage-origin-risk"] = true
-			}
-		}
-	}
-
 	file, host := common.SplitFile(common.GetWorkingDirectory(m.sdk.Options.ProjectName), asset.Path)
 	if err := m.repo.saveAnalysis(ctx, asset, file, host, matches); err != nil {
 		return dbeventbus.NewRetriableError(errutil.Wrap(err, "failed to store ast analysis results"))

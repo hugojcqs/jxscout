@@ -29,6 +29,11 @@ const postmessageAnalyzerBuilder = (
           end: node.loc.end,
           tags: {
             postMessage: true,
+            // Any window that holds a reference to this one reads the message.
+            ...(node.arguments[1]?.type === "Literal" &&
+              node.arguments[1].value === "*" && {
+                "target-origin-wildcard": true,
+              }),
           },
         };
 

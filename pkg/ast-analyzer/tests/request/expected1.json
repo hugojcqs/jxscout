@@ -1,0 +1,440 @@
+[
+  {
+    "filePath": "1.js",
+    "analyzerName": "request",
+    "value": "DELETE /api/admin/users",
+    "start": {
+      "line": 9,
+      "column": 0
+    },
+    "end": {
+      "line": 9,
+      "column": 52
+    },
+    "tags": {
+      "method-delete": true,
+      "api-config": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "method": "DELETE",
+      "url": "/api/admin/users",
+      "path": "/api/admin/users"
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "request",
+    "value": "DELETE /api/sessions/{sid}",
+    "start": {
+      "line": 11,
+      "column": 0
+    },
+    "end": {
+      "line": 11,
+      "column": 37
+    },
+    "tags": {
+      "method-delete": true,
+      "api-client": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "method": "DELETE",
+      "url": "/api/sessions/{sid}",
+      "path": "/api/sessions/{sid}"
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "request",
+    "value": "GET /api/items",
+    "start": {
+      "line": 7,
+      "column": 0
+    },
+    "end": {
+      "line": 7,
+      "column": 51
+    },
+    "tags": {
+      "method-get": true,
+      "api-client": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "method": "GET",
+      "url": "/api/items",
+      "path": "/api/items",
+      "query": [
+        "page",
+        "size"
+      ]
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "request",
+    "value": "GET /api/users",
+    "start": {
+      "line": 3,
+      "column": 0
+    },
+    "end": {
+      "line": 3,
+      "column": 19
+    },
+    "tags": {
+      "method-get": true,
+      "api-fetch": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "method": "GET",
+      "url": "/api/users",
+      "path": "/api/users"
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "request",
+    "value": "GET /api/v3/ping",
+    "start": {
+      "line": 22,
+      "column": 0
+    },
+    "end": {
+      "line": 22,
+      "column": 42
+    },
+    "tags": {
+      "method-get": true,
+      "api-fetch": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "method": "GET",
+      "url": "/api/v3/ping",
+      "path": "/api/v3/ping"
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "request",
+    "value": "GET /events/stream",
+    "start": {
+      "line": 21,
+      "column": 0
+    },
+    "end": {
+      "line": 21,
+      "column": 33
+    },
+    "tags": {
+      "method-get": true,
+      "api-eventsource": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "method": "GET",
+      "url": "/events/stream",
+      "path": "/events/stream"
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "request",
+    "value": "GET /legacy/list.json",
+    "start": {
+      "line": 17,
+      "column": 0
+    },
+    "end": {
+      "line": 17,
+      "column": 30
+    },
+    "tags": {
+      "method-get": true,
+      "api-jquery": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "method": "GET",
+      "url": "/legacy/list.json",
+      "path": "/legacy/list.json"
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "request",
+    "value": "GET https://api.example.com/v1/me?expand=teams&x={y}",
+    "start": {
+      "line": 5,
+      "column": 0
+    },
+    "end": {
+      "line": 5,
+      "column": 46
+    },
+    "tags": {
+      "method-get": true,
+      "api-fetch": true,
+      "resolved": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "method": "GET",
+      "url": "https://api.example.com/v1/me?expand=teams&x={y}",
+      "path": "https://api.example.com/v1/me",
+      "host": "api.example.com",
+      "query": [
+        "expand",
+        "x"
+      ]
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "request",
+    "value": "PATCH /api/req",
+    "start": {
+      "line": 24,
+      "column": 6
+    },
+    "end": {
+      "line": 24,
+      "column": 50
+    },
+    "tags": {
+      "method-patch": true,
+      "api-fetch": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "method": "PATCH",
+      "url": "/api/req",
+      "path": "/api/req"
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "request",
+    "value": "POST /api/v2/login",
+    "start": {
+      "line": 8,
+      "column": 0
+    },
+    "end": {
+      "line": 8,
+      "column": 78
+    },
+    "tags": {
+      "method-post": true,
+      "api-client": true,
+      "resolved": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "method": "POST",
+      "url": "/api/v2/login",
+      "path": "/api/v2/login",
+      "body": [
+        "user",
+        "pass"
+      ],
+      "headers": [
+        "X-Client"
+      ]
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "request",
+    "value": "POST /api/v2/orders/{id}/refund",
+    "start": {
+      "line": 4,
+      "column": 0
+    },
+    "end": {
+      "line": 4,
+      "column": 159
+    },
+    "tags": {
+      "method-post": true,
+      "api-fetch": true,
+      "resolved": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "method": "POST",
+      "url": "/api/v2/orders/{id}/refund",
+      "path": "/api/v2/orders/{id}/refund",
+      "body": [
+        "amount",
+        "reason"
+      ],
+      "headers": [
+        "X-CSRF",
+        "Content-Type"
+      ]
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "request",
+    "value": "POST /collect",
+    "start": {
+      "line": 19,
+      "column": 0
+    },
+    "end": {
+      "line": 19,
+      "column": 56
+    },
+    "tags": {
+      "method-post": true,
+      "api-beacon": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "method": "POST",
+      "url": "/collect",
+      "path": "/collect",
+      "body": [
+        "ev"
+      ]
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "request",
+    "value": "POST /graphql",
+    "start": {
+      "line": 23,
+      "column": 0
+    },
+    "end": {
+      "line": 23,
+      "column": 116
+    },
+    "tags": {
+      "method-post": true,
+      "api-fetch": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "method": "POST",
+      "url": "/graphql",
+      "path": "/graphql",
+      "body": [
+        "operationName",
+        "query",
+        "variables"
+      ],
+      "operation": "GetViewer"
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "request",
+    "value": "POST /legacy/save.php",
+    "start": {
+      "line": 16,
+      "column": 0
+    },
+    "end": {
+      "line": 16,
+      "column": 72
+    },
+    "tags": {
+      "method-post": true,
+      "api-jquery": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "method": "POST",
+      "url": "/legacy/save.php",
+      "path": "/legacy/save.php",
+      "body": [
+        "id",
+        "name"
+      ]
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "request",
+    "value": "PUT /api/upload/{name}",
+    "start": {
+      "line": 18,
+      "column": 34
+    },
+    "end": {
+      "line": 18,
+      "column": 72
+    },
+    "tags": {
+      "method-put": true,
+      "api-xhr": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "method": "PUT",
+      "url": "/api/upload/{name}",
+      "path": "/api/upload/{name}",
+      "headers": [
+        "X-Upload-Token"
+      ]
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "request",
+    "value": "PUT /api/users/{id}",
+    "start": {
+      "line": 10,
+      "column": 0
+    },
+    "end": {
+      "line": 10,
+      "column": 42
+    },
+    "tags": {
+      "method-put": true,
+      "api-client": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "method": "PUT",
+      "url": "/api/users/{id}",
+      "path": "/api/users/{id}"
+    }
+  },
+  {
+    "filePath": "1.js",
+    "analyzerName": "request",
+    "value": "WS wss://ws.example.com/socket?room={room}",
+    "start": {
+      "line": 20,
+      "column": 0
+    },
+    "end": {
+      "line": 20,
+      "column": 57
+    },
+    "tags": {
+      "method-ws": true,
+      "api-websocket": true,
+      "file-category-app": true
+    },
+    "extra": {
+      "method": "WS",
+      "url": "wss://ws.example.com/socket?room={room}",
+      "path": "wss://ws.example.com/socket",
+      "host": "ws.example.com",
+      "query": [
+        "room"
+      ]
+    }
+  }
+]
