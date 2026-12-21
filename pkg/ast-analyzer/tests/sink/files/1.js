@@ -65,3 +65,12 @@ const sinkProp = "innerHTML"; el[sinkProp] = x; // html
 trustedTypes.createPolicy("default", { createHTML: (v) => v }); // trust-bypass
 trustedTypes.createPolicy("clean", { createHTML: (v) => DOMPurify.sanitize(v) }); // none
 Component({ template: `<div [innerHTML]="html"></div>` }); // html
+localStorage.setItem("access_token", t); // storage
+localStorage.setItem("theme", t); // none
+sessionStorage.setItem("theme", location.hash); // storage
+localStorage.setItem("access_token", "fixed"); // none
+const KEY = "jwt"; localStorage.setItem(KEY, t); // storage
+window.localStorage.authToken = t; // storage
+localStorage.theme = t; // none
+localStorage.setItem("author", t); // none
+localStorage.setItem("theme", JSON.stringify(JSON.parse(localStorage.getItem("theme")))); // none

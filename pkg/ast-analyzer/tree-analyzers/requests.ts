@@ -101,7 +101,9 @@ const requestAnalyzerBuilder = (
     target: N,
     parts: Parts,
     given?: Given,
-    site?: N
+    site?: N,
+    /** Whether a row without a path is wanted, for the method the call writes. */
+    open = false
   ): AnalyzerMatch | null => {
     let url = resolve(target, around, undefined, 0, given);
     const base = parts.base && resolve(parts.base.node, parts.base.around);
@@ -113,8 +115,13 @@ const requestAnalyzerBuilder = (
       };
     }
     // A wrapper that passes its argument on names no endpoint.
-    if (!url.literal || !PATH.test(url.text) || MIME.test(url.text)) {
+    const known = url.literal && PATH.test(url.text) && !MIME.test(url.text);
+    if (!known && !open) {
       return null;
+    }
+    if (!url.literal) {
+      const written = args.source.slice(target.start, target.end).replace(/\s+/g, " ");
+      url = { ...url, text: `{${written.length > 200 ? `${written.slice(0, 200)}…` : written}}` };
     }
     const handed = (part: N) => {
       const inner = unwrap(part);
@@ -138,6 +145,10 @@ const requestAnalyzerBuilder = (
     const method = (
       typeof verb === "string" ? verb : verb ? stringOf(handed(verb)) ?? "?" : "GET"
     ).toUpperCase();
+    // fetch(url, { method: "DELETE" }) with a URL from another file says what is done, if not where.
+    if (!known && (!verb || typeof verb === "string" || !HTTP_METHOD.test(method))) {
+      return null;
+    }
     const [path, search] = url.text.split(/\?(.*)/s);
     const query = [
       ...(search ?? "").split("&").map((pair) => pair.split("=")[0]),
@@ -165,11 +176,12 @@ const requestAnalyzerBuilder = (
         [`api-${api}`]: true,
         ...(url.resolved && { resolved: true }),
         ...(site && { "via-wrapper": true }),
+        ...(!known && { "url-unknown": true }),
       },
       extra: {
         method,
         url: url.text,
-        path,
+        ...(known && { path }),
         host: url.text.match(/^(?:[a-z][a-z0-9+.-]*:)?\/\/([^/?#]+)/i)?.[1],
         ...(query.length > 0 && { query: [...new Set(query)] }),
         ...(body && { body }),
@@ -202,11 +214,9 @@ const requestAnalyzerBuilder = (
           .map((call) => row(node, around, api, verb, target, parts, handedBy(fn, call), call.node))
           .filter((match) => match !== null)
       : [];
-    if (rows.length > 0) {
-      matchesReturn.push(...rows);
-    } else if (written) {
-      matchesReturn.push(written);
-    }
+    // The row without a path comes last, and once: no caller of the wrapper named one either.
+    const one = rows.length > 0 ? null : written ?? row(node, around, api, verb, target, parts, undefined, undefined, true);
+    matchesReturn.push(...rows, ...(one ? [one] : []));
     return rows.length > 0 || written !== null;
   };
 
@@ -278,7 +288,7 @@ const requestAnalyzerBuilder = (
             body ??= inner.arguments[0];
           }
         });
-        push(node, around, "xhr", stringOf(list[0])!, list[1], { body, named: headers });
+        push(node, around, "xhr", list[0], list[1], { body, named: headers });
         return;
       }
       // axios({ url, method, data }), and any client configured the same way.

@@ -9,3 +9,12 @@ plain(userInput); // none
 function alone(path) { return fetch("/never-called" + path); } // GET /never-called{path}
 useSWR("/api/swr/profile", fetcher); // GET /api/swr/profile
 htmx.ajax("POST", "/api/htmx/x"); // POST /api/htmx/x
+fetch(routes.session, { method: "DELETE", headers: { "X-Csrf": t } }); // DELETE {routes.session} X-Csrf
+fetch(routes.session, { credentials: "include" }); // none
+fetch(routes.session, { method: verb }); // none
+function send(url, data) { return fetch(url, { method: "POST", body: JSON.stringify(data) }); } // POST {url}
+send(a.b, {}); // none
+function put(url) { return fetch(url, { method: "PUT" }); } // none
+put("/api/known"); // PUT /api/known
+track({ url: here, method: "click" }); // none
+xhr.open("PATCH", target); // PATCH {target}

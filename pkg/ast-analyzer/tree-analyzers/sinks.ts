@@ -11,6 +11,7 @@ import {
   isFunction,
   declared,
   propertyName,
+  resolve,
   stringOf,
   unwrap,
 } from "../scope";
@@ -69,6 +70,11 @@ const METHODS: [RegExp, string, (args: N[]) => N][] = [
   [/^trustAs(Html|Js|Url|ResourceUrl)?$/, "trust-bypass", (a) => a[a.length - 1]],
 ];
 
+// What is kept for a later read. A row when a visitor chooses the value, or when the key says a credential is kept.
+const STORAGE_WRITE = /^(localStorage|sessionStorage)\.setItem$/;
+const STORAGE_KEY = /^(?:localStorage|sessionStorage)\.([^.]+)$/;
+const CREDENTIAL = /token|jwt|secret|passw|pwd|credential|api[_-]?key|auth(?!or)|session/i;
+
 const JQUERY_WRITE = /^(\$|jQuery)\(\)(\.[\w$]+\(\))*\.(append|prepend|after|before|replaceWith|wrap|wrapAll|wrapInner)$/;
 const TIMERS = /^(setTimeout|setInterval|setImmediate)$/;
 
@@ -122,6 +128,10 @@ const assigned = (node: N, around: N[]): Sink | null => {
   if (name === "document.domain") {
     return { name, kind: "document-domain", value };
   }
+  const kept = name.match(STORAGE_KEY);
+  if (kept) {
+    return { name, kind: "storage", value, quiet: !CREDENTIAL.test(kept[1]) };
+  }
   if (property === "href") {
     return /(^|\.)location\.href$/.test(name)
       ? { name, kind: "navigation", value }
@@ -157,6 +167,10 @@ const called = (node: N, around: N[]): Sink | null => {
     }
     if (ROUTER.test(name)) {
       return { name, kind: "navigation", value: args[0], quiet: true };
+    }
+    if (STORAGE_WRITE.test(name)) {
+      const key = args[0] ? resolve(args[0], around).text : "";
+      return { name, kind: "storage", value: args[1], quiet: !CREDENTIAL.test(key) };
     }
     if (TIMERS.test(name)) {
       return stringy(args[0]) ? { name, kind: "code", value: args[0] } : null;
@@ -349,7 +363,11 @@ const sinkAnalyzerBuilder = (
     if (!sink) {
       return;
     }
-    const flow = sink.value ? flowInto(args.ast, sink.value, ancestors) : null;
+    let flow = sink.value ? flowInto(args.ast, sink.value, ancestors) : null;
+    // What is read from storage and written back is nobody's new choice.
+    if (sink.kind === "storage" && /Storage\./.test(flow?.from ?? "")) {
+      flow = null;
+    }
     if (!flow && sink.quiet) {
       return;
     }
