@@ -50,7 +50,15 @@ the body is no text at all, as a response saved still compressed: decode it and
 match naming it: that file has no more matches of that analyzer, and all of the
 others'. A file whose names and
 strings are hidden has an `obfuscation` match on its first line: few matches
-there say little. jxscout does not undo the obfuscation.
+there say little.
+
+With [webcrack](https://github.com/j4k0xb/webcrack) on `PATH`, a file whose
+strings sit in an encoded array (`string-array`, what obfuscator.io writes) is
+decoded in place and analysed again: its match is then tagged `deobfuscated`,
+the file starts with `// jxscout: decoded by webcrack`, and its names stay as
+they were (`_0x3f2a1c`). webcrack runs the file's own decoder to do it, in a V8
+isolate with no access to the machine. Without webcrack, when it fails or after
+two minutes, the file stays as it came. A bundle is not split into its modules.
 
 `<script>.map` is a guess. Once three scripts of a directory have no map and
 none has one, the rest of that directory is not asked.
@@ -91,11 +99,15 @@ map's path, or a licence banner. A value that names a bucket is tagged
 ## Requirements
 
 - Go 1.24 or later and a C compiler, to build (SQLite is linked in),
-- [bun](https://bun.sh) and [prettier](https://prettier.io) on `PATH`, to run.
+- [bun](https://bun.sh) and [prettier](https://prettier.io) on `PATH`, to run,
+- optionally [webcrack](https://github.com/j4k0xb/webcrack) on `PATH`, to decode
+  obfuscated files. It needs Node.js 22 or 24, not bun: its sandbox is a
+  native module of V8.
 
 ```sh
 go build -o jxscout ./cmd/jxscout
 bun install -g prettier
+npm install -g webcrack   # optional
 ```
 
 ## Run
@@ -176,7 +188,8 @@ bun run vitest run --pool=threads
 ```
 
 `go test ./internal/mcp` runs the whole pipeline against a local server when
-bun and prettier are on `PATH`, and skips that one test otherwise.
+bun and prettier are on `PATH`, and decodes an obfuscated script when webcrack
+is too; it skips each of the two tests otherwise.
 
 ## Credits and licence
 

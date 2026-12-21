@@ -147,6 +147,43 @@ func TestReadStaysInsideTheProject(t *testing.T) {
 	}
 }
 
+// TestObfuscatedScriptIsDecoded hands in a script whose one request is hidden
+// in a string array: with webcrack on PATH the request is found.
+func TestObfuscatedScriptIsDecoded(t *testing.T) {
+	for _, tool := range []string{"bun", "prettier", "webcrack"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is not on PATH", tool)
+		}
+	}
+	body, err := os.ReadFile("testdata/obfuscated.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// It answers the guess at a source map, and nothing else is asked.
+	target := httptest.NewServer(http.NotFoundHandler())
+	defer target.Close()
+
+	s := start(t, "127.0.0.1")
+	if answer := call(t, s, "ingest", map[string]any{"url": target.URL + "/static/hidden.js", "body": string(body)}); answer["ok"] != true {
+		t.Fatalf("ingest: %v", answer)
+	}
+
+	var decoded, request map[string]any
+	for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); time.Sleep(500 * time.Millisecond) {
+		decoded = call(t, s, "matches", map[string]any{"analyzer": []string{"obfuscation"}, "tag": "deobfuscated"})
+		if decoded["count"] == float64(1) {
+			break
+		}
+	}
+	if decoded["count"] != float64(1) {
+		t.Fatalf("the file was not decoded: %v", call(t, s, "matches", nil))
+	}
+	if request = call(t, s, "matches", map[string]any{"analyzer": []string{"request"}, "value": "DELETE /api/v2/admin/users/*"}); request["count"] != float64(1) {
+		t.Errorf("the hidden request was not found: %v", call(t, s, "matches", nil))
+	}
+}
+
 // TestPipeline runs the whole of it on a small site: a page, a script it
 // loads with a query string, a source map with a hostile source name, an
 // inline script, and each way a script is found without being loaded: an

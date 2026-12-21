@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,7 +23,7 @@ import (
 
 // Raised whenever the analyzers or the way their matches are stored change:
 // a file analysed by an older version is analysed again the next time it is saved.
-const analyzerVersion = 7
+const analyzerVersion = 8
 
 //go:embed ast-analyzer.js
 var astAnalyzerBinary []byte
@@ -59,8 +60,13 @@ type astAnalyzerModule struct {
 	repo              *astAnalyzerRepository
 	scriptPath        string
 	nativeLibraryPath string
-	concurrency       int
+	// Empty without webcrack on PATH: an obfuscated file then stays as it came.
+	webcrack    string
+	concurrency int
 }
+
+// The analyzer script tags a file that starts with this line `deobfuscated`.
+const decodedMark = "// jxscout: decoded by webcrack\n"
 
 func NewAstAnalyzerModule(concurrency int) *astAnalyzerModule {
 	return &astAnalyzerModule{concurrency: concurrency}
@@ -85,6 +91,7 @@ func (m *astAnalyzerModule) Initialize(sdk *jxscouttypes.ModuleSDK) error {
 		return errutil.Wrap(err, "failed to create binaries directory")
 	}
 
+	m.webcrack, _ = exec.LookPath("webcrack")
 	m.scriptPath = filepath.Join(saveDir, "ast-analyzer.js")
 	m.nativeLibraryPath = filepath.Join(saveDir, parserName)
 	for path, content := range map[string][]byte{m.scriptPath: astAnalyzerBinary, m.nativeLibraryPath: parser} {
@@ -167,14 +174,18 @@ func (m *astAnalyzerModule) analyzeAsset(ctx context.Context, asset asset, force
 		return nil
 	}
 
-	out, err := m.execASTAnalyzer(ctx, asset)
+	matches, err := m.matchesOf(ctx, asset)
 	if err != nil {
-		return errutil.Wrapf(err, "failed to analyze %s", asset.Path)
+		return err
 	}
 
-	var matches []AnalyzerMatch
-	if err := json.Unmarshal(out, &matches); err != nil {
-		return errutil.Wrapf(err, "failed to parse ast analyzer output for %s", asset.Path)
+	hidden := func(match AnalyzerMatch) bool {
+		return match.AnalyzerName == "obfuscation" && match.Value == "string-array" && !match.Tags["deobfuscated"]
+	}
+	if m.webcrack != "" && slices.ContainsFunc(matches, hidden) && m.deobfuscate(ctx, asset.Path) {
+		if matches, err = m.matchesOf(ctx, asset); err != nil {
+			return err
+		}
 	}
 
 	file, host := common.SplitFile(common.GetWorkingDirectory(m.sdk.Options.ProjectName), asset.Path)
@@ -183,6 +194,38 @@ func (m *astAnalyzerModule) analyzeAsset(ctx context.Context, asset asset, force
 	}
 
 	return nil
+}
+
+func (m *astAnalyzerModule) matchesOf(ctx context.Context, asset asset) ([]AnalyzerMatch, error) {
+	out, err := m.execASTAnalyzer(ctx, asset)
+	if err != nil {
+		return nil, errutil.Wrapf(err, "failed to analyze %s", asset.Path)
+	}
+
+	var matches []AnalyzerMatch
+	if err := json.Unmarshal(out, &matches); err != nil {
+		return nil, errutil.Wrapf(err, "failed to parse ast analyzer output for %s", asset.Path)
+	}
+	return matches, nil
+}
+
+// deobfuscate rewrites a file as webcrack reads it, its strings decoded, and
+// says whether it did. A file webcrack fails on stays as it is.
+func (m *astAnalyzerModule) deobfuscate(ctx context.Context, path string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+
+	// No JSX and no unpacking: the analyzers read the calls a bundler writes.
+	out, err := exec.CommandContext(ctx, m.webcrack, "--no-jsx", "--no-unpack", path).Output()
+	if err != nil || len(out) == 0 {
+		m.sdk.Logger.Warn("left obfuscated, webcrack failed", "path", path, "err", common.ExecError(err))
+		return false
+	}
+	if err := os.WriteFile(path, append([]byte(decodedMark), out...), 0644); err != nil {
+		m.sdk.Logger.Warn("left obfuscated, the decoded file was not written", "path", path, "err", err)
+		return false
+	}
+	return true
 }
 
 // nativeParser is the oxc binding of this platform, of the nine embedded.

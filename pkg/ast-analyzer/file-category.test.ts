@@ -35,6 +35,20 @@ describe("analyzeFile tags for the whole file", () => {
     expect(plain.some((m) => m.analyzerName === "obfuscation")).toBe(false);
   });
 
+  it("takes escaped ASCII for hidden strings, and not a translation's letters", () => {
+    const kinds = (text: string) =>
+      analyzeFile(withFixture("escapes.js", `var s = "${text.repeat(400)}";\n`), ["sink"])
+        .filter((m) => m.analyzerName === "obfuscation")
+        .map((m) => m.value);
+    expect(kinds("\\x61\\x70\\x69")).toEqual(["escaped-strings"]);
+    expect(kinds("f\\xf6r \\xe5r ")).toEqual([]);
+  });
+
+  it("says a file was decoded from the line the pipeline leaves above it", () => {
+    const decoded = analyzeFile(withFixture("decoded.js", `// jxscout: decoded by webcrack\nel.innerHTML = x;\n`), ["sink"]);
+    expect(decoded.find((m) => m.analyzerName === "obfuscation")?.tags.deobfuscated).toBe(true);
+  });
+
   it("cuts a value too long to read in a list", () => {
     // A constant written to a sink is no sink: the value has to be somebody's.
     const p = withFixture("long.js", `el.innerHTML = x + "${"a".repeat(1000)}";\n`);

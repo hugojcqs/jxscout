@@ -173,7 +173,9 @@ export function analyzeFile(
     results.push(...templateSinks(filePath, args.source, args.position));
   }
 
-  const obfuscation = obfuscationOf(args.source);
+  // The Go module writes this line above a file it had webcrack decode, and reads the tag to do it once.
+  const decoded = args.source.startsWith("// jxscout: decoded by webcrack");
+  const obfuscation = obfuscationOf(args.source) ?? (decoded ? { kind: "string-array", count: 0 } : null);
   if (obfuscation) {
     // Few matches in such a file say little: its names and strings are hidden from every analyzer.
     const top = args.position(0);
@@ -183,7 +185,7 @@ export function analyzeFile(
       value: obfuscation.kind,
       start: top,
       end: top,
-      tags: { obfuscated: true },
+      tags: { obfuscated: true, ...(decoded && { deobfuscated: true }) },
       extra: obfuscation,
     });
   }
@@ -232,7 +234,8 @@ const obfuscationOf = (source: string): { kind: string; count: number } | null =
   if (jsfuck > 0) {
     return { kind: "jsfuck", count: jsfuck };
   }
-  const escapes = count(/\\x[0-9a-f]{2}/gi);
+  // Printable ASCII alone: a minifier writes `\xe5` for a letter outside it, in any translation file.
+  const escapes = count(/\\x[2-7][0-9a-f]/gi);
   return escapes >= 300 && escapes * 40 > source.length
     ? { kind: "escaped-strings", count: escapes }
     : null;
