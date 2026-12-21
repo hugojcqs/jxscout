@@ -1,5 +1,7 @@
 import fs from "fs";
-import { ParseResult, parseSync } from "oxc-parser";
+import { ParseResult } from "oxc-parser";
+// @ts-expect-error the binding has no types of its own
+import bindings from "oxc-parser/bindings.js";
 import { ancestors as traverse, positions, Visitor } from "./walker";
 import { classifyFileName, classifyModule } from "./classifier";
 import { isComponent, scriptOf, templateSinks } from "./sfc";
@@ -49,19 +51,24 @@ export function parseFile(
       ? (["ts", "tsx"] as const)
       : (["jsx", "tsx"] as const);
 
-  let best: ParseResult | undefined;
+  // The binding is called without the package's wrapper, which reads the tree
+  // through a callback on every key to give regular expression and BigInt
+  // literals a `value` nothing here reads: on a large bundle that is four
+  // times the time of the plain read and twice the memory.
+  let best: { program: string; errors: ParseResult["errors"] } | undefined;
   for (const lang of langs) {
     for (const sourceType of ["module", "script"] as const) {
-      const parsed = parseSync(filePath, code, {
+      const parsed = bindings.parseSync(filePath, code, {
         sourceType,
         // The TypeScript tree carries type fields on every node: a third more memory on a large bundle, for nothing in JavaScript.
         astType: lang === "jsx" ? "js" : "ts",
         lang,
       });
-      if (!best || parsed.errors.length < best.errors.length) {
-        best = parsed;
+      const errors: ParseResult["errors"] = parsed.errors;
+      if (!best || errors.length < best.errors.length) {
+        best = { program: parsed.program, errors };
       }
-      if (parsed.errors.length === 0) {
+      if (errors.length === 0) {
         break;
       }
     }
@@ -71,7 +78,7 @@ export function parseFile(
   }
 
   return {
-    ast: best!.program,
+    ast: JSON.parse(best!.program),
     source: fileContent,
     filePath,
     position: positions(fileContent),
@@ -169,7 +176,7 @@ export function analyzeFile(
       };
     }
   }
-  traverse(args.source, args.ast, visitors as Visitor, args.position);
+  traverse(args.ast, visitors as Visitor);
 
   if (isComponent(filePath) && (!analyzersToRun || analyzersToRun.includes("sink"))) {
     results.push(...templateSinks(filePath, args.source, args.position));

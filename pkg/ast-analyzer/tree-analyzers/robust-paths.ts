@@ -579,7 +579,6 @@ function createPathMatch(
     filePath: args.filePath,
     analyzerName: ROBUST_PATHS_ANALYZER_NAME,
     value: isTemplate ? value : args.source.slice(node.start, node.end),
-    // Not node.loc: a part of a concatenation is reached before the walk gives it one.
     start: args.position(node.start),
     end: args.position(node.end),
     tags: {
@@ -652,7 +651,7 @@ const robustPathsAnalyzerBuilder = (
 
   return {
     Literal(node, ancestors) {
-      if (!node.loc || typeof (node as Literal).value !== "string") {
+      if (typeof (node as Literal).value !== "string") {
         return;
       }
 
@@ -679,9 +678,7 @@ const robustPathsAnalyzerBuilder = (
     },
 
     TemplateLiteral(node, ancestors) {
-      if (node.loc) {
-        built(node, ancestors);
-      }
+      built(node, ancestors);
     },
 
     BinaryExpression(node, ancestors) {

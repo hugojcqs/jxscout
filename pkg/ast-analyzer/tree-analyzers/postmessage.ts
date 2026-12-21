@@ -10,10 +10,6 @@ const postmessageAnalyzerBuilder = (
 ): Visitor => {
   return {
     CallExpression(node, ancestors) {
-      if (!node.loc) {
-        return;
-      }
-
       // Check if this is a postMessage call
       if (
         node.callee.type === "MemberExpression" &&
@@ -25,8 +21,8 @@ const postmessageAnalyzerBuilder = (
           filePath: args.filePath,
           analyzerName: POSTMESSAGE_ANALYZER_NAME,
           value: args.source.slice(node.start, node.end),
-          start: node.loc.start,
-          end: node.loc.end,
+          start: args.position(node.start),
+          end: args.position(node.end),
           tags: {
             postMessage: true,
             // Any window that holds a reference to this one reads the message.

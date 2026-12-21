@@ -51,8 +51,8 @@ function makeMatch(
     filePath: args.filePath,
     analyzerName,
     value: args.source.slice(node.start, node.end),
-    start: node.loc!.start,
-    end: node.loc!.end,
+    start: args.position(node.start),
+    end: args.position(node.end),
     tags,
     extra,
   };
@@ -63,7 +63,7 @@ const sensitiveAssignmentAnalyzer = (
   matchesReturn: AnalyzerMatch[]
 ): Visitor => ({
   VariableDeclarator(node: any, ancestors) {
-    if (!node.loc || !node.id || node.id.type !== "Identifier") return;
+    if (!node.id || node.id.type !== "Identifier") return;
     const name = node.id.name;
     if (!SENSITIVE_NAMES_RE.test(name)) return;
     if (node.init?.type !== "Literal" || typeof node.init.value !== "string") return;
@@ -89,7 +89,6 @@ const configObjectAnalyzer = (
   matchesReturn: AnalyzerMatch[]
 ): Visitor => ({
   Property(node: any, ancestors) {
-    if (!node.loc) return;
     const name = propertyName(node.key);
     if (!name || !isIdentifier(name)) return;
     if (!SENSITIVE_NAMES_RE.test(name)) return;
@@ -116,7 +115,7 @@ const envFallbackAnalyzer = (
   matchesReturn: AnalyzerMatch[]
 ): Visitor => ({
   LogicalExpression(node: any, ancestors) {
-    if (!node.loc || node.operator !== "||") return;
+    if (node.operator !== "||") return;
     // Left side must be process.env.X (MemberExpression over MemberExpression)
     if (node.left?.type !== "MemberExpression") return;
     const left = node.left;
@@ -145,14 +144,8 @@ const envFallbackAnalyzer = (
       );
     }
   },
-  CallExpression(node: any, ancestors) {
-    if (!node.loc) return;
-    // Bare reference: const x = process.env.SECRET_KEY  (VariableDeclarator
-    // init is a MemberExpression, not a call). We hook MemberExpression-level
-    // detection here through the declarator path instead; see below.
-  },
   VariableDeclarator(node: any, ancestors) {
-    if (!node.loc || !node.id) return;
+    if (!node.id) return;
     const init = node.init;
     if (!init) return;
     // Detect: process.env.SENSITIVE_X (bare reference, no fallback)
@@ -184,7 +177,6 @@ const authHeaderAnalyzer = (
   matchesReturn: AnalyzerMatch[]
 ): Visitor => ({
   Property(node: any, ancestors) {
-    if (!node.loc) return;
     const name = propertyName(node.key);
     if (!name || !AUTH_HEADER_NAMES.has(name)) return;
     if (node.value?.type !== "Literal" || typeof node.value.value !== "string") return;

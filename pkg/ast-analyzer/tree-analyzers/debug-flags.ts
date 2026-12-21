@@ -19,7 +19,6 @@ const debugFlagsAnalyzerBuilder = (
 
   return {
     Property(node, ancestors) {
-      if (!node.loc) return;
       const key = (node as any).key;
       const name =
         key?.type === "Identifier"
@@ -36,14 +35,13 @@ const debugFlagsAnalyzerBuilder = (
         filePath: args.filePath,
         analyzerName: DEBUG_FLAGS_ANALYZER_NAME,
         value: args.source.slice(node.start, node.end),
-        start: node.loc.start,
-        end: node.loc.end,
+        start: args.position(node.start),
+        end: args.position(node.end),
         tags: { "debug-flag": true },
       });
     },
 
     Identifier(node, ancestors) {
-      if (!node.loc) return;
       if ((node as any).name !== "__DEV__" || devSeen) return;
       devSeen = true;
 
@@ -51,8 +49,8 @@ const debugFlagsAnalyzerBuilder = (
         filePath: args.filePath,
         analyzerName: DEBUG_FLAGS_ANALYZER_NAME,
         value: args.source.slice(node.start, node.end),
-        start: node.loc.start,
-        end: node.loc.end,
+        start: args.position(node.start),
+        end: args.position(node.end),
         tags: { "debug-flag": true, "debug-flag-dev": true },
       });
     },

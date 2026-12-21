@@ -13,6 +13,7 @@ import {
   lookup,
   pathTo,
   propertyName,
+  sitesOf,
   stringOf,
   unwrap,
   walkPath,
@@ -172,7 +173,8 @@ export const findListeners = (ast: N): Listener[] => {
   found = [];
   listeners.set(ast, found);
 
-  const add = (node: N, path: N[], receiver: N | undefined, handler: N) => {
+  const add = (node: N, receiver: N | undefined, handler: N) => {
+    const path = pathTo(ast, node);
     const name = receiver ? chain(receiver) : "";
     const written = name === null ? "?" : name;
     // A minifier's `n.onmessage` says nothing: what n was given does.
@@ -194,7 +196,7 @@ export const findListeners = (ast: N): Listener[] => {
     }
     found!.push({
       node,
-      path: [...path],
+      path,
       receiver: written,
       target:
         WINDOW.test(bare(given)) || WINDOW.test(given) || /(^|\.)contentWindow$/.test(given)
@@ -204,7 +206,7 @@ export const findListeners = (ast: N): Listener[] => {
     });
   };
 
-  walkPath(ast, [], (node, path) => {
+  for (const node of sitesOf(ast)) {
     if (node.type === "CallExpression") {
       const callee = unwrap(node.callee);
       const method =
@@ -218,20 +220,19 @@ export const findListeners = (ast: N): Listener[] => {
           callee.type === "MemberExpression" ? callee.object : undefined;
         add(
           node,
-          path,
           method === "on" ? unwrap(receiver).arguments?.[0] : receiver,
           node.arguments[1]
         );
       }
-    } else if (node.type === "AssignmentExpression" && node.operator === "=") {
+    } else if (node.operator === "=") {
       const left = unwrap(node.left);
       if (left.type === "MemberExpression" && propertyName(left) === "onmessage") {
-        add(node, path, left.object, node.right);
+        add(node, left.object, node.right);
       } else if (left.type === "Identifier" && left.name === "onmessage") {
-        add(node, path, undefined, node.right);
+        add(node, undefined, node.right);
       }
     }
-  });
+  }
   return found;
 };
 

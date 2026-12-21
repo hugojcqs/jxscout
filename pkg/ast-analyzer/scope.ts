@@ -430,10 +430,15 @@ export const resolve = (
   return unknown("");
 };
 
+// A node's parent is kept on the node, under a key no walk of its fields
+// meets: a WeakMap of every node was a tenth of a large bundle's memory.
+const PARENT = Symbol("parent");
+
 interface Tree {
-  parents: WeakMap<object, N>;
   /** Functions held under a property name: methods, and functions in object literals. */
   methods: Map<string, N[]>;
+  /** Every call and assignment, in the order written: the lookups below read this list and not the file again. */
+  sites: N[];
 }
 
 const trees = new WeakMap<object, Tree>();
@@ -444,7 +449,7 @@ const treeOf = (ast: N): Tree => {
   if (tree) {
     return tree;
   }
-  tree = { parents: new WeakMap(), methods: new Map() };
+  tree = { methods: new Map(), sites: [] };
   trees.set(ast, tree);
 
   const method = (name: string | undefined, fn: N) => {
@@ -457,7 +462,7 @@ const treeOf = (ast: N): Tree => {
   walk(ast, {
     enter(node: N, parent: N) {
       if (parent) {
-        tree!.parents.set(node, parent);
+        node[PARENT] = parent;
       }
       switch (node.type) {
         case "MethodDefinition":
@@ -466,9 +471,13 @@ const treeOf = (ast: N): Tree => {
           method(propertyName(node), node.value);
           break;
         case "AssignmentExpression":
+          tree!.sites.push(node);
           if (node.left.type === "MemberExpression") {
             method(propertyName(node.left), node.right);
           }
+          break;
+        case "CallExpression":
+          tree!.sites.push(node);
           break;
       }
     },
@@ -476,14 +485,17 @@ const treeOf = (ast: N): Tree => {
   return tree;
 };
 
+/** Every call and assignment of a file, in the order written. */
+export const sitesOf = (ast: N): N[] => treeOf(ast).sites;
+
 /** The path from the program down to a node, the node included. */
 export const pathTo = (ast: N, node: N): N[] => {
-  const { parents } = treeOf(ast);
+  treeOf(ast);
   const path = [node];
-  for (let parent = parents.get(node); parent; parent = parents.get(parent)) {
-    path.unshift(parent);
+  for (let parent = node[PARENT]; parent; parent = parent[PARENT]) {
+    path.push(parent);
   }
-  return path;
+  return path.reverse();
 };
 
 /**
@@ -544,7 +556,7 @@ export const walkPath = (
   });
 };
 
-const stores = new WeakMap<object, Map<string, { value: N; path: N[] }[]>>();
+const stores = new WeakMap<object, Map<string, { value: N; node: N; path?: N[] }[]>>();
 
 const classAround = (path: N[]): N | undefined =>
   [...path].reverse().find((n) => n.type === "ClassBody");
@@ -563,12 +575,18 @@ export const storedIn = (ast: N, member: N, path: N[]): { value: N; path: N[] }[
   if (!all) {
     all = new Map();
     stores.set(ast, all);
-    walkPath(ast, [], (node, at) => {
+    for (const node of sitesOf(ast)) {
       const left = node.type === "AssignmentExpression" && node.operator === "=" && chain(unwrap(node.left));
-      if (left) {
-        all!.set(left, [...(all!.get(left) ?? []), { value: node.right, path: [...at] }]);
+      if (!left) {
+        continue;
       }
-    });
+      const known = all.get(left);
+      if (known) {
+        known.push({ value: node.right, node });
+      } else {
+        all.set(left, [{ value: node.right, node }]);
+      }
+    }
   }
   // shortcut: `this` is matched inside a class body only, since a minifier's this.a is on every object; follow prototypes when ES5 bundles matter.
   const own = object.type === "ThisExpression" ? classAround(path) : lookup(object.name, path)?.binding;
@@ -579,7 +597,15 @@ export const storedIn = (ast: N, member: N, path: N[]): { value: N; path: N[] }[
   if (!own) {
     return [];
   }
-  return (all.get(written!) ?? []).filter((store) => same(store.path)).slice(0, 5);
+  // A bundle writes `e.exports` thousands of times: a path is built for a store when one is asked for, and five are enough.
+  const found: { value: N; path: N[] }[] = [];
+  for (const store of all.get(written!) ?? []) {
+    const path = (store.path ??= pathTo(ast, store.node));
+    if (same(path) && found.push({ value: store.value, path }) === 5) {
+      break;
+    }
+  }
+  return found;
 };
 
 // A method of this name is the built-in one far more often than the file's own.
@@ -594,26 +620,33 @@ export const callsOf = (ast: N, fn: N): { node: N; path: N[] }[] => {
   if (!sites) {
     sites = new Map();
     callSites.set(ast, sites);
-    walkPath(ast, [], (node, path) => {
+    const { methods } = treeOf(ast);
+    for (const node of sitesOf(ast)) {
       if (node.type !== "CallExpression") {
-        return;
+        continue;
       }
       const callee = unwrap(node.callee);
+      // Most calls of a bundle are of a method no function of the file is named by: those need no path.
       const byName =
         callee.type === "Identifier" ||
         (callee.type === "MemberExpression" &&
-          !BUILT_IN_METHOD.test(propertyName(callee) ?? ""));
-      const called = byName ? functionOf(ast, callee, path) : undefined;
+          !BUILT_IN_METHOD.test(propertyName(callee) ?? "") &&
+          methods.has(propertyName(callee) ?? ""));
+      if (!byName) {
+        continue;
+      }
+      const path = pathTo(ast, node);
+      const called = functionOf(ast, callee, path);
       if (!called) {
-        return;
+        continue;
       }
-      const known = sites!.get(called);
+      const known = sites.get(called);
       if (known) {
-        known.push({ node, path: [...path] });
+        known.push({ node, path });
       } else {
-        sites!.set(called, [{ node, path: [...path] }]);
+        sites.set(called, [{ node, path }]);
       }
-    });
+    }
   }
   return sites.get(fn) ?? [];
 };

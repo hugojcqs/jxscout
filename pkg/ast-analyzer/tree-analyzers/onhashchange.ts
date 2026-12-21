@@ -9,10 +9,6 @@ const onhashchangeAnalyzerBuilder = (
 ): Visitor => {
   return {
     AssignmentExpression(node, ancestors) {
-      if (!node.loc) {
-        return;
-      }
-
       // Check if this is an onhashchange assignment
       if (
         node.left.type === "MemberExpression" &&
@@ -23,8 +19,8 @@ const onhashchangeAnalyzerBuilder = (
           filePath: args.filePath,
           analyzerName: ONHASHCHANGE_ANALYZER_NAME,
           value: args.source.slice(node.start, node.end),
-          start: node.loc.start,
-          end: node.loc.end,
+          start: args.position(node.start),
+          end: args.position(node.end),
           tags: {
             onhashchange: true,
           },
@@ -34,10 +30,6 @@ const onhashchangeAnalyzerBuilder = (
       }
     },
     CallExpression(node, ancestors) {
-      if (!node.loc) {
-        return;
-      }
-
       // Check if this is an addEventListener call with "hashchange" event
       if (
         node.callee.type === "MemberExpression" &&
@@ -51,8 +43,8 @@ const onhashchangeAnalyzerBuilder = (
           filePath: args.filePath,
           analyzerName: ONHASHCHANGE_ANALYZER_NAME,
           value: args.source.slice(node.start, node.end),
-          start: node.loc.start,
-          end: node.loc.end,
+          start: args.position(node.start),
+          end: args.position(node.end),
           tags: {
             onhashchange: true,
           },

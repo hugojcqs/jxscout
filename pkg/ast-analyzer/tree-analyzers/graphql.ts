@@ -76,7 +76,7 @@ const graphqlAnalyzerBuilder = (
 ): Visitor => {
   return {
     Literal(node, ancestors) {
-      if (!node.loc || typeof node.value !== "string") {
+      if (typeof node.value !== "string") {
         return;
       }
 
@@ -92,8 +92,8 @@ const graphqlAnalyzerBuilder = (
           filePath: args.filePath,
           analyzerName: GRAPHQL_ANALYZER_NAME,
           value: node.value, // Keep original value for reference
-          start: node.loc.start,
-          end: node.loc.end,
+          start: args.position(node.start),
+          end: args.position(node.end),
           tags: {
             graphql: true,
           },
@@ -118,10 +118,6 @@ const graphqlAnalyzerBuilder = (
       }
     },
     TemplateLiteral(node, ancestors) {
-      if (!node.loc) {
-        return;
-      }
-
       const rawValue = args.source
         .slice(node.start, node.end)
         .replaceAll("`", "");
@@ -138,8 +134,8 @@ const graphqlAnalyzerBuilder = (
           filePath: args.filePath,
           analyzerName: GRAPHQL_ANALYZER_NAME,
           value: rawValue, // Keep original value
-          start: node.loc.start,
-          end: node.loc.end,
+          start: args.position(node.start),
+          end: args.position(node.end),
           tags: {
             graphql: true,
           },

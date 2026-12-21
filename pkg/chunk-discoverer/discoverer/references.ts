@@ -1,5 +1,5 @@
 import { Program } from "acorn";
-import { is, traverse } from "estree-toolkit";
+import { is } from "estree-toolkit";
 import { Node } from "estree-toolkit/dist/generated/types";
 
 // Cheap test before the traverse, which costs seconds on a multi-MB bundle.
@@ -31,6 +31,41 @@ const text = (node: Node | null | undefined): string | undefined => {
     return text(node.arguments[0]);
   }
   return undefined;
+};
+
+/**
+ * Every node of a tree in the order written, to the visitor of its type.
+ * Not estree-toolkit's traverse: it builds a path object for each node, a
+ * gigabyte and three quarters of the time on a large bundle, and the visitors
+ * below read the node alone.
+ */
+const visit = (
+  root: Node,
+  visitors: Record<string, (path: { node: any }) => void>
+) => {
+  // A stack and not recursion: a long chain of `+` nests deeper than calls can.
+  const stack: any[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    visitors[node.type]?.({ node });
+    const from = stack.length;
+    for (const key in node) {
+      const child = node[key];
+      if (Array.isArray(child)) {
+        for (const element of child) {
+          if (typeof element?.type === "string") {
+            stack.push(element);
+          }
+        }
+      } else if (typeof child?.type === "string") {
+        stack.push(child);
+      }
+    }
+    // The first child is taken first.
+    for (let i = from, j = stack.length - 1; i < j; i++, j--) {
+      [stack[i], stack[j]] = [stack[j], stack[i]];
+    }
+  }
 };
 
 /**
@@ -105,7 +140,7 @@ export const discoverReferences = (code: string, ast: Program): string[] => {
   const flight = code.includes("__next_f");
   const routes = /__(remix|reactRouter)Manifest/.test(code);
 
-  traverse(ast, {
+  visit(ast as unknown as Node, {
     Literal(path) {
       const value = path.node?.value;
       if (typeof value !== "string") {
@@ -167,7 +202,7 @@ export const discoverReferences = (code: string, ast: Program): string[] => {
         is.identifier(callee) &&
         /^(require|requirejs|define)$/.test(callee.name)
       ) {
-        const list = args.find((arg) => is.arrayExpression(arg));
+        const list = args.find((arg: Node) => is.arrayExpression(arg));
         if (is.arrayExpression(list) && args.indexOf(list) <= 1) {
           list.elements.forEach((element) => addModule(text(element)));
         }
@@ -183,7 +218,7 @@ export const discoverReferences = (code: string, ast: Program): string[] => {
           addSpecifier(args[0]);
         }
         if (object === "System" && method === "register") {
-          const list = args.find((arg) => is.arrayExpression(arg));
+          const list = args.find((arg: Node) => is.arrayExpression(arg));
           if (is.arrayExpression(list)) {
             list.elements.forEach(addSpecifier);
           }

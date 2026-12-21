@@ -5763,7 +5763,14 @@ const secretsAnalyzerBuilder = (
 ): Visitor => {
   return {
     Literal(node, ancestors) {
-      if (!node.loc || typeof node.value !== "string") {
+      if (typeof node.value !== "string") {
+        return;
+      }
+
+      // The filter below keeps nothing under 8 characters or over 512 without
+      // its quotes: said here, before every rule reads the string.
+      const length = node.value.length;
+      if (length < 8 || (length > 514 && node.value.trim().length > 514)) {
         return;
       }
 
@@ -5781,7 +5788,8 @@ const secretsAnalyzerBuilder = (
       // the value in `name = "value"`, so text after it can only add false
       // context. Back off past the quote that opens this literal.
       // Never the whole text before it: on a one-line bundle that was the file, for every string.
-      const leftWindow = args.source.slice(Math.max(0, node.start - 80), node.start).replace(/['"`]\s*$/, "");
+      // Cut when a rule matches, which few strings do.
+      let leftWindow: string | undefined;
 
       // Several rules know the same key: one row for the string, named by each rule that kept it.
       let found: AnalyzerMatch | undefined;
@@ -5791,7 +5799,7 @@ const secretsAnalyzerBuilder = (
           const eval_result = evaluateSecretCandidate(
             pattern.name.toLowerCase().replace(/\s+/g, "_"),
             node.value,
-            leftWindow,
+            (leftWindow ??= args.source.slice(Math.max(0, node.start - 80), node.start).replace(/['"`]\s*$/, "")),
             args.source.slice(
               Math.max(0, node.start - 150),
               Math.min(args.source.length, node.end + 150)
@@ -5810,8 +5818,8 @@ const secretsAnalyzerBuilder = (
             filePath: args.filePath,
             analyzerName: SECRETS_ANALYZER_NAME,
             value: node.value,
-            start: node.loc.start,
-            end: node.loc.end,
+            start: args.position(node.start),
+            end: args.position(node.end),
             tags: {
               secret: true,
               [type]: true,

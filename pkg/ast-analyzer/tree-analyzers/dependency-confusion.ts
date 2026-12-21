@@ -50,8 +50,8 @@ export const dependencyConfusionAnalyzerBuilder = (
         filePath: args.filePath,
         analyzerName: "dependency-confusion",
         value: packageName,
-        start: { line: node.loc?.start?.line ?? 0, column: node.loc?.start?.column ?? 0 },
-        end: { line: node.loc?.end?.line ?? 0, column: node.loc?.end?.column ?? 0 },
+        start: args.position(node.start),
+        end: args.position(node.end),
         tags: {
           "dependency-confusion": true,
         },
@@ -102,8 +102,8 @@ export const dependencyConfusionAnalyzerBuilder = (
           filePath: args.filePath,
           analyzerName: "dependency-confusion",
           value: packageName,
-          start: { line: node.loc?.start?.line ?? 0, column: node.loc?.start?.column ?? 0 },
-          end: { line: node.loc?.end?.line ?? 0, column: node.loc?.end?.column ?? 0 },
+          start: args.position(node.start),
+          end: args.position(node.end),
           tags: {
             "dependency-confusion": true,
           },

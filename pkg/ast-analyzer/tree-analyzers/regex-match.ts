@@ -10,10 +10,6 @@ const regexMatchAnalyzerBuilder = (
 ): Visitor => {
   return {
     CallExpression(node, ancestors) {
-      if (!node.loc) {
-        return;
-      }
-
       // Check for string.match() calls
       if (
         node.callee.type === "MemberExpression" &&
@@ -30,8 +26,8 @@ const regexMatchAnalyzerBuilder = (
           filePath: args.filePath,
           analyzerName: REGEX_MATCH_ANALYZER_NAME,
           value: args.source.slice(node.start, node.end),
-          start: node.loc.start,
-          end: node.loc.end,
+          start: args.position(node.start),
+          end: args.position(node.end),
           tags: {
             "regex-match": true,
           },
@@ -59,8 +55,8 @@ const regexMatchAnalyzerBuilder = (
           filePath: args.filePath,
           analyzerName: REGEX_MATCH_ANALYZER_NAME,
           value: args.source.slice(node.start, node.end),
-          start: node.loc.start,
-          end: node.loc.end,
+          start: args.position(node.start),
+          end: args.position(node.end),
           tags: {
             "regex-match": true,
           },
@@ -88,8 +84,8 @@ const regexMatchAnalyzerBuilder = (
           filePath: args.filePath,
           analyzerName: REGEX_MATCH_ANALYZER_NAME,
           value: args.source.slice(node.start, node.end),
-          start: node.loc.start,
-          end: node.loc.end,
+          start: args.position(node.start),
+          end: args.position(node.end),
           tags: {
             "regex-match": true,
           },

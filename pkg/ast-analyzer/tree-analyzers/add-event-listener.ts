@@ -10,10 +10,6 @@ const addEventListenerAnalyzerBuilder = (
 ): Visitor => {
   return {
     CallExpression(node, ancestors) {
-      if (!node.loc) {
-        return;
-      }
-
       // Check if this is an addEventListener call
       const isAddEventListenerCall =
         (node.callee.type === "MemberExpression" &&
@@ -32,8 +28,8 @@ const addEventListenerAnalyzerBuilder = (
           filePath: args.filePath,
           analyzerName: ADD_EVENT_LISTENER_ANALYZER_NAME,
           value: args.source.slice(node.start, node.end),
-          start: node.loc.start,
-          end: node.loc.end,
+          start: args.position(node.start),
+          end: args.position(node.end),
           tags: {
             "event-listener": true,
             [`event-type-${eventType}`]: true,

@@ -22,7 +22,7 @@ const hostnameAnalyzerBuilder = (
 ): Visitor => {
   return {
     Literal(node, ancestors) {
-      if (!node.loc || typeof node.value !== "string") {
+      if (typeof node.value !== "string") {
         return;
       }
 
@@ -40,8 +40,8 @@ const hostnameAnalyzerBuilder = (
           filePath: args.filePath,
           analyzerName: HOSTNAME_ANALYZER_NAME,
           value: args.source.slice(node.start, node.end),
-          start: node.loc.start,
-          end: node.loc.end,
+          start: args.position(node.start),
+          end: args.position(node.end),
           tags: {
             "hostname-string": true,
           },

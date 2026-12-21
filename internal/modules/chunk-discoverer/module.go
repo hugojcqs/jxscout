@@ -195,6 +195,8 @@ func (s *chunkDiscovererModule) discoverPossibleChunks(ctx context.Context, asse
 }
 
 func (s *chunkDiscovererModule) execChunkDiscoverer(ctx context.Context, asset assetservice.Asset) ([]string, error) {
+	defer common.OneLargeFile(asset.Path)()
+
 	// Prepare the command to run the JavaScript script with Bun
 	googleLazyChunks := "false"
 	if s.sdk.Options.DiscoverGoogleLazyChunks {

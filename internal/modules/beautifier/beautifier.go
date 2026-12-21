@@ -98,6 +98,8 @@ func (m *beautifierModule) handleAssetSavedEvent(ctx context.Context, asset asse
 // beautify rewrites a file one statement to a line. A reader of the MCP asks
 // for lines, and a bundle as it is served is one line of megabytes.
 func beautify(ctx context.Context, filePath string, contentType common.ContentType) error {
+	defer common.OneLargeFile(filePath)()
+
 	name := "x.js"
 	if contentType == common.ContentTypeHTML {
 		name = "x.html"

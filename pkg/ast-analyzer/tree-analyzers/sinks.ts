@@ -336,8 +336,8 @@ const sinkAnalyzerBuilder = (
       filePath: args.filePath,
       analyzerName: SINK_ANALYZER_NAME,
       value: args.source.slice(node.start, node.end),
-      start: node.loc.start,
-      end: node.loc.end,
+      start: args.position(node.start),
+      end: args.position(node.end),
       tags: {
         [`sink-${sink.kind}`]: true,
         ...(flow && { tainted: true }),

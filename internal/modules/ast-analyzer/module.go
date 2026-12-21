@@ -263,6 +263,8 @@ func nativeParser() ([]byte, string, error) {
 }
 
 func (m *astAnalyzerModule) execASTAnalyzer(ctx context.Context, asset asset) ([]byte, error) {
+	defer common.OneLargeFile(asset.Path)()
+
 	cmd := exec.CommandContext(ctx, "bun", "run", m.scriptPath, asset.Path)
 	cmd.Env = append(os.Environ(), "NAPI_RS_NATIVE_LIBRARY_PATH="+m.nativeLibraryPath)
 

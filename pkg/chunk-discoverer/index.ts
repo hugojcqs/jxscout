@@ -34,6 +34,11 @@ try {
   const { path, bruteForceLimit, googleLazyChunks } = parseArgs();
 
   const code = readFile(path);
+  // Control bytes are no source text, as in a body saved still compressed: the
+  // tolerant parser spends a quarter of a minute on three megabytes of it.
+  if (/[\x00-\x08\x0e-\x1f]/.test(code.slice(0, 1024))) {
+    process.exit(0);
+  }
 
   const bundle = parseBundle(code);
 

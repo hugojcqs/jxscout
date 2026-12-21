@@ -7,30 +7,23 @@ export interface Position {
   column: number;
 }
 
-// Define a type that includes the loc property
-export type NodeWithLoc = OxcNode & {
-  loc: {
-    start: Position;
-    end: Position;
-  };
-};
-
 type NodeType = OxcNode["type"];
 
 export type Visitor = {
   [K in NodeType]?: (
-    node: Extract<NodeWithLoc, { type: K }>,
-    ancestors: NodeWithLoc[]
+    node: Extract<OxcNode, { type: K }>,
+    ancestors: OxcNode[]
   ) => void;
 };
 
-/** Line and column of an offset, for nodes read outside the walk below. */
+/**
+ * Line and column of an offset. A node carries offsets alone: a `loc` on
+ * each is three objects a node, a third of the memory of a large bundle.
+ */
 export function positions(sourceCode: string): (pos: number) => Position {
   const lineOffsets: number[] = [0]; // First line starts at position 0
-  for (let i = 0; i < sourceCode.length; i++) {
-    if (sourceCode[i] === "\n") {
-      lineOffsets.push(i + 1);
-    }
+  for (let i = sourceCode.indexOf("\n"); i !== -1; i = sourceCode.indexOf("\n", i + 1)) {
+    lineOffsets.push(i + 1);
   }
   lineOffsets.push(sourceCode.length + 1); // Add sentinel value
   return (pos) => getPosition(pos, lineOffsets);
@@ -57,26 +50,11 @@ function getPosition(pos: number, lineOffsets: number[]): Position {
 
 /**
  * Walks the AST with ancestor tracking, similar to acorn-walk's ancestors
- * @param sourceCode The source code string
  * @param node The root node to start walking from
  * @param visitors Object containing visitor methods for different node types
  */
-export function ancestors(
-  sourceCode: string,
-  node: OxcNode,
-  visitors: Visitor,
-  position = positions(sourceCode)
-) {
-  const ancestors: NodeWithLoc[] = [];
-
-  // Add loc property to the node if it doesn't exist
-  const nodeWithLoc = node as NodeWithLoc;
-  if (!nodeWithLoc.loc) {
-    nodeWithLoc.loc = {
-      start: position(node.start),
-      end: position(node.end),
-    };
-  }
+export function ancestors(node: OxcNode, visitors: Visitor) {
+  const ancestors: OxcNode[] = [];
 
   walk(node, {
     enter(node) {
@@ -84,21 +62,13 @@ export function ancestors(
       const isNew = node !== ancestors[ancestors.length - 1];
 
       if (isNew) {
-        // Add loc property to the node if it doesn't exist
-        const nodeWithLoc = node as NodeWithLoc;
-        if (!nodeWithLoc.loc) {
-          nodeWithLoc.loc = {
-            start: position(node.start),
-            end: position(node.end),
-          };
-        }
-        ancestors.push(nodeWithLoc);
+        ancestors.push(node);
       }
 
       // Call specific visitor if provided
       if (visitors[type]) {
         visitors[type](
-          node as Extract<NodeWithLoc, { type: typeof type }>,
+          node as Extract<OxcNode, { type: typeof type }>,
           ancestors
         );
       }

@@ -24,7 +24,10 @@ starts `jxscout mcp`, and the agent drives it with seven tools.
    its file and line.
 
 The steps run in the background, from a queue kept in SQLite, so they survive a
-restart and `overview` can say how much is left.
+restart and `overview` can say how much is left. A file of a megabyte or more
+is formatted, searched for chunks or analysed alone, never beside another such
+file: one takes up to 250 times its size in memory, about 1.8 GB for a 7.6 MB
+bundle.
 
 ### Where scripts are found
 
@@ -148,7 +151,7 @@ the server.
 | `--project-name` | `default` | files in `~/jxscout/<project>`, database in `~/.jxscout/<project>` |
 | `--scope` | none, required | hosts, comma separated |
 | `--rate-limit` | `2` | requests per second to the targets |
-| `--concurrency` | `5` | workers of each step |
+| `--concurrency` | `5` | workers of each step; files of a megabyte or more still go one at a time |
 | `--chunk-brute-force-limit` | `3000` | chunks tried at most when a bundle names them by number alone |
 | `--google-lazy-chunks` | off | also look for the lazy chunks of Closure bundles |
 | `--debug` | off | log every step on standard error |

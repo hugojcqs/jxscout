@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -194,6 +195,21 @@ func SplitFile(workingDirectory, path string) (file, host string) {
 
 func ToPtr[T any](v T) *T {
 	return &v
+}
+
+var largeFile sync.Mutex
+
+// OneLargeFile waits for its turn when the file is a megabyte or more, and
+// returns what gives the turn back. A bundle costs a formatter or a parser
+// some 250 times its size in memory, and the pipeline runs several files at
+// once in each of its steps: one large file at a time, across the steps,
+// bounds the whole at one of them beside the small ones.
+func OneLargeFile(path string) (release func()) {
+	if info, err := os.Stat(path); err != nil || info.Size() < 1<<20 {
+		return func() {}
+	}
+	largeFile.Lock()
+	return largeFile.Unlock
 }
 
 // ExecError adds what the command wrote on stderr, which exec.ExitError holds apart.

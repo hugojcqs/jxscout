@@ -118,8 +118,8 @@ const sourceAnalyzerBuilder = (
       filePath: args.filePath,
       analyzerName: SOURCE_ANALYZER_NAME,
       value: args.source.slice(node.start, node.end),
-      start: node.loc.start,
-      end: node.loc.end,
+      start: args.position(node.start),
+      end: args.position(node.end),
       tags: { [`source-${source.kind}`]: true },
       extra: { source: source.name, kind: source.kind, ...(param && { param }) },
     });
