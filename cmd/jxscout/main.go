@@ -62,7 +62,7 @@ func main() {
 	}
 
 	// Without them every saved file would fail in the background, where no caller sees it.
-	for _, tool := range []string{"bun", "prettier"} {
+	for _, tool := range []string{"bun", "oxfmt"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			fmt.Fprintf(os.Stderr, "jxscout: %s is not on PATH: the pipeline runs it on every file\n", tool)
 			os.Exit(1)

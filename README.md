@@ -14,7 +14,8 @@ starts `jxscout mcp`, and the agent drives it with seven tools.
 1. the scripts the page loads and its inline scripts are saved, with the code
    in its attributes (`onclick=`, `href="javascript:"`) and its
    Content-Security-Policy,
-2. each file is beautified with prettier,
+2. each file is beautified with oxfmt, one statement to a line, since the
+   tools give lines and a bundle as served is one line of megabytes,
 3. each script is searched for the scripts it can load and for its source map;
    those go back to step 2, and a source map is reversed into its original
    files,
@@ -58,7 +59,26 @@ decoded in place and analysed again: its match is then tagged `deobfuscated`,
 the file starts with `// jxscout: decoded by webcrack`, and its names stay as
 they were (`_0x3f2a1c`). webcrack runs the file's own decoder to do it, in a V8
 isolate with no access to the machine. Without webcrack, when it fails or after
-two minutes, the file stays as it came. A bundle is not split into its modules.
+two minutes, the file stays as it came.
+
+### Bundles and their modules
+
+A bundle stays one file, and a `module` match marks each module in it: its id
+as the value, the line it starts on, and in `extra` the line it ends on
+(`end_line`), its size, the ids it loads (`requires`) and the names it exports
+(`exports`). `matches(analyzer=["module"], file=…)` is the bundle's table of
+contents, and `read` with `offset` and `limit` opens one module. An id a module
+requires is often in another chunk: `matches(analyzer=["module"],
+value="95155")` finds it in every saved file. Every other match inside a module
+names it in `extra.module`.
+
+The table a bundler keeps is read for webpack and rspack (chunks, the runtime's
+own table, webpack 4's lists), Turbopack and esbuild, tagged `bundler-webpack`,
+`-rspack`, `-turbopack` and `-esbuild`. Where the bundler left a module's path
+as its id (esbuild, a development build), the matches inside take their
+category from that path. Rollup, Vite and rolldown merge their modules into one
+scope and leave no table: their chunks have no `module` match. The modules are
+not written out as files, and their `require` calls are not renamed.
 
 `<script>.map` is a guess. Once three scripts of a directory have no map and
 none has one, the rest of that directory is not asked.
@@ -74,6 +94,7 @@ none has one, the rest of that directory is not asked.
 | `route` | a page of the application, from a React Router, Vue Router or Angular route table, a `<Route>` or Next.js's build manifest; `extra` has its guards, its `meta` keys and the chunk it loads. Each is a page to `ingest` | `route-dynamic`, `guarded` |
 | `access-check` | a role or a permission the code compares against, as `admin` or `orders:refund` | |
 | `csp` | a page's Content-Security-Policy and what it leaves open, in the page's inline files | `csp-none`, `csp-report-only`, `csp-unsafe-inline`, `csp-unsafe-eval`, `csp-wildcard` |
+| `module` | one module of a bundle, by its id; see above | `bundler-webpack`, `bundler-rspack`, `bundler-turbopack`, `bundler-esbuild` |
 | `postmessage` | a message sent | `target-origin-wildcard` |
 | `robust-paths` | a path or a URL in a string, a template or a concatenation | |
 | `regex` | a regular expression; `url-pattern` on the few that judge a URL, a host or an origin | `url-pattern` |
@@ -99,14 +120,14 @@ map's path, or a licence banner. A value that names a bucket is tagged
 ## Requirements
 
 - Go 1.24 or later and a C compiler, to build (SQLite is linked in),
-- [bun](https://bun.sh) and [prettier](https://prettier.io) on `PATH`, to run,
+- [bun](https://bun.sh) and [oxfmt](https://oxc.rs/docs/guide/usage/formatter) on `PATH`, to run,
 - optionally [webcrack](https://github.com/j4k0xb/webcrack) on `PATH`, to decode
   obfuscated files. It needs Node.js 22 or 24, not bun: its sandbox is a
   native module of V8.
 
 ```sh
 go build -o jxscout ./cmd/jxscout
-bun install -g prettier
+bun install -g oxfmt
 npm install -g webcrack   # optional
 ```
 
@@ -188,7 +209,7 @@ bun run vitest run --pool=threads
 ```
 
 `go test ./internal/mcp` runs the whole pipeline against a local server when
-bun and prettier are on `PATH`, and decodes an obfuscated script when webcrack
+bun and oxfmt are on `PATH`, and decodes an obfuscated script when webcrack
 is too; it skips each of the two tests otherwise.
 
 ## Credits and licence

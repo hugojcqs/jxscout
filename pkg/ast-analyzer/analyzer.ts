@@ -1,7 +1,7 @@
 import fs from "fs";
 import { ParseResult, parseSync } from "oxc-parser";
 import { ancestors as traverse, positions, Visitor } from "./walker";
-import { classifyFileName } from "./classifier";
+import { classifyFileName, classifyModule } from "./classifier";
 import { isComponent, scriptOf, templateSinks } from "./sfc";
 import { AnalyzerParams, AnalyzerMatch } from "./types";
 import { regexAnalyzerBuilder } from "./tree-analyzers/regex-pattern";
@@ -28,6 +28,7 @@ import { requestAnalyzerBuilder } from "./tree-analyzers/requests";
 import { routeAnalyzerBuilder } from "./tree-analyzers/routes";
 import { accessCheckAnalyzerBuilder } from "./tree-analyzers/access-checks";
 import { cspAnalyzerBuilder } from "./tree-analyzers/csp";
+import { moduleAnalyzerBuilder, placeInModules } from "./tree-analyzers/modules";
 
 /**
  * Parses a file as what it most likely is, then as the rest. The parser does
@@ -87,6 +88,7 @@ const ANALYZERS = {
   route: routeAnalyzerBuilder,
   "access-check": accessCheckAnalyzerBuilder,
   csp: cspAnalyzerBuilder,
+  module: moduleAnalyzerBuilder,
   "robust-paths": robustPathsAnalyzerBuilder,
   regex: regexAnalyzerBuilder,
   graphql: graphqlAnalyzerBuilder,
@@ -190,11 +192,15 @@ export function analyzeFile(
     });
   }
 
+  placeInModules(results);
+
   // Every match carries the file's vendor/app/inline classification, so a
   // reader can leave third-party bundles out without reading the file name.
+  // A module the bundler left its path on says it better than the file does.
   const fileCategory = classifyFileName(filePath, args.source);
   for (const match of results) {
-    match.tags[`file-category-${fileCategory}`] = true;
+    const module = match.analyzerName === "module" ? match.value : match.extra?.module;
+    match.tags[`file-category-${(module && classifyModule(module)) || fileCategory}`] = true;
     if (CLOUD_STORAGE.test(match.value)) {
       match.tags["cloud-storage"] = true;
     }

@@ -41,6 +41,12 @@ const NEXT_LIB_CHUNK_RE = /\/_next\/static\/chunks\/(?!\d+\.)[0-9a-f]{8}\.[0-9a-
 // A library keeps its licence at the top of the file it ships as.
 const LICENCE_BANNER_RE = /^\s*\/\*[!*][^]{0,400}?(@license|licen[sc]e|copyright|\(c\))/i;
 
+/** What a bundled module's id says of it, when the id is its path and not a number. */
+export function classifyModule(id: string): FileCategory | undefined {
+  if (/(^|\/)node_modules\//.test(id)) return "vendor";
+  return /\/[^/]+\.(m?[jt]sx?|vue|svelte)$/.test(id) ? "app" : undefined;
+}
+
 export function classifyFileName(filePath: string, source = ""): FileCategory {
   const normalized = filePath.replace(/\\/g, "/");
   const name = normalized.split("/").pop() || "";

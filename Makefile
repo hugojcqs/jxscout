@@ -1,6 +1,6 @@
 install:
 	bun install --frozen-lockfile
-	bun install -g prettier
+	bun install -g oxfmt
 
 clean:
 	rm -rf dist/

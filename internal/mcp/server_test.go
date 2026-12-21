@@ -150,7 +150,7 @@ func TestReadStaysInsideTheProject(t *testing.T) {
 // TestObfuscatedScriptIsDecoded hands in a script whose one request is hidden
 // in a string array: with webcrack on PATH the request is found.
 func TestObfuscatedScriptIsDecoded(t *testing.T) {
-	for _, tool := range []string{"bun", "prettier", "webcrack"} {
+	for _, tool := range []string{"bun", "oxfmt", "webcrack"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s is not on PATH", tool)
 		}
@@ -188,9 +188,9 @@ func TestObfuscatedScriptIsDecoded(t *testing.T) {
 // loads with a query string, a source map with a hostile source name, an
 // inline script, and each way a script is found without being loaded: an
 // import(), a worker, a build manifest, a SourceMap header and a source the
-// map only names. It needs bun and prettier, as jxscout itself does.
+// map only names. It needs bun and oxfmt, as jxscout itself does.
 func TestPipeline(t *testing.T) {
-	for _, tool := range []string{"bun", "prettier"} {
+	for _, tool := range []string{"bun", "oxfmt"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s is not on PATH", tool)
 		}

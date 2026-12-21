@@ -3,8 +3,10 @@ package beautifier
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
 	"os/exec"
-	"strings"
+	"path/filepath"
 	"time"
 
 	assetservice "github.com/herraristotle/jxscout/internal/core/asset-service"
@@ -74,10 +76,10 @@ func (m *beautifierModule) handleAssetSavedEvent(ctx context.Context, asset asse
 		return nil
 	}
 
-	// A file prettier cannot format is still analysed as it came: the parsers differ, and one failure must not hide the file.
+	// A file oxfmt cannot format is still analysed as it came: the parsers differ, and one failure must not hide the file.
 	err := beautify(ctx, asset.Path, asset.ContentType)
 	if err != nil {
-		m.sdk.Logger.Warn("left as received, prettier failed", "asset_url", asset.URL, "err", err)
+		m.sdk.Logger.Warn("left as received, oxfmt failed", "asset_url", asset.URL, "err", err)
 	} else if err := assetservice.UpdateAssetIsBeautified(ctx, m.sdk.Database, asset.ID, true); err != nil {
 		return errutil.Wrap(err, "failed to update asset is beautified")
 	}
@@ -93,15 +95,36 @@ func (m *beautifierModule) handleAssetSavedEvent(ctx context.Context, asset asse
 	return nil
 }
 
+// beautify rewrites a file one statement to a line. A reader of the MCP asks
+// for lines, and a bundle as it is served is one line of megabytes.
 func beautify(ctx context.Context, filePath string, contentType common.ContentType) error {
-	parser := "babel"
+	name := "x.js"
 	if contentType == common.ContentTypeHTML {
-		parser = "html"
-	} else if strings.HasSuffix(filePath, ".ts") || strings.HasSuffix(filePath, ".tsx") {
+		name = "x.html"
+	} else if ext := filepath.Ext(filePath); ext == ".ts" || ext == ".tsx" {
 		// An original file fetched from beside its source map.
-		parser = "babel-ts"
+		name = "x" + ext
 	}
 
-	_, err := exec.CommandContext(ctx, "prettier", filePath, "--write", "--parser="+parser).Output()
-	return common.ExecError(err)
+	in, err := os.Open(filePath)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	// The text goes in on stdin and the formatter runs in a directory the
+	// target writes nothing to. Given the file's path, it would load the
+	// configuration beside it, and a configuration is code: a site that serves
+	// /oxfmt.config.ts would run it on this machine.
+	cmd := exec.CommandContext(ctx, "oxfmt", "--stdin-filepath", name)
+	cmd.Stdin = in
+	cmd.Dir = common.GetPrivateDirectoryRoot()
+	out, err := cmd.Output()
+	if err != nil {
+		return common.ExecError(err)
+	}
+	if len(out) == 0 {
+		return errors.New("oxfmt printed nothing")
+	}
+	return os.WriteFile(filePath, out, 0644)
 }

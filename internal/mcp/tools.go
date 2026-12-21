@@ -638,7 +638,7 @@ func (s *Server) read(ctx context.Context, arguments json.RawMessage) any {
 	shown := all[min(args.Offset, total):min(args.Offset+args.Limit, total)]
 	var text strings.Builder
 	for i, line := range shown {
-		// A file prettier could not format may be one line of megabytes.
+		// A file oxfmt could not format may be one line of megabytes.
 		text.WriteString(strconv.Itoa(args.Offset+i+1) + ": " + clip(string(line), 2000) + "\n")
 	}
 
