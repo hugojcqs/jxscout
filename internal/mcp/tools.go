@@ -14,10 +14,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	assetfetcher "github.com/herraristotle/jxscout/internal/core/asset-fetcher"
-	"github.com/herraristotle/jxscout/internal/core/common"
-	"github.com/herraristotle/jxscout/internal/core/dbeventbus"
-	"github.com/herraristotle/jxscout/internal/modules/ingestion"
+	assetfetcher "github.com/hugojcqs/jxscout/internal/core/asset-fetcher"
+	"github.com/hugojcqs/jxscout/internal/core/common"
+	"github.com/hugojcqs/jxscout/internal/core/dbeventbus"
+	"github.com/hugojcqs/jxscout/internal/modules/ingestion"
 )
 
 // -- the envelope --------------------------------------------------------------
@@ -216,7 +216,7 @@ func (s *Server) registry() []tool {
 				"A URL outside the scope is refused and nothing is sent: the scope is set when jxscout starts, not here.",
 			schema: schema([]string{"url"}, props{
 				"url": text("An http or https URL on a host in scope."),
-				"body": text("The answer's body, when it is already held, as a proxy recorded it. " +
+				"body": text("The answer's body, when it is already held, as a proxy recorded it, as text: decoded first when it was recorded compressed. " +
 					"Nothing is requested for url then, only for what the body loads."),
 				"headers": props{"type": "object", "additionalProperties": props{"type": "string"}, "description": "Request headers, as a session's Cookie or Authorization. " +
 					"They are sent with this URL and with what it loads from the same host, never to another host."},
@@ -463,6 +463,15 @@ func (s *Server) fetches(ctx context.Context, arguments json.RawMessage) any {
 	return list(items, total, args.Offset, "")
 }
 
+// Control bytes, or the mark a JSON encoder leaves for bytes that were no UTF-8.
+var notText = regexp.MustCompile("[\x00-\x08\x0e-\x1f\uFFFD]")
+
+// isText reads a body's first kilobyte. ToValidUTF8 drops the half of a
+// character the cut may leave, which would read as that mark.
+func isText(body string) bool {
+	return !notText.MatchString(strings.ToValidUTF8(body[:min(len(body), 1024)], ""))
+}
+
 func (s *Server) ingest(ctx context.Context, arguments json.RawMessage) any {
 	var args struct {
 		URL     string            `json:"url"`
@@ -476,6 +485,12 @@ func (s *Server) ingest(ctx context.Context, arguments json.RawMessage) any {
 	outOfScope := fmt.Sprintf("jxscout fetches from %s alone. The scope is set when it starts, with --scope.", strings.Join(s.sdk.Options.ScopePatterns, ", "))
 	if !s.sdk.Scope.IsInScope(args.URL) {
 		return fail("out_of_scope", outOfScope)
+	}
+
+	// A compressed body cannot be decoded here: the JSON that carried it has already replaced its bytes.
+	if args.Body != nil && !isText(*args.Body) {
+		return fail("bad_arguments", "body is not text. A body recorded with a Content-Encoding (br, gzip, zstd) "+
+			"is still compressed, and cut short when its download was: decode it and hand in the text.")
 	}
 
 	result, err := ingestion.Ingest(ctx, s.sdk, args.URL, args.Headers, args.Body)

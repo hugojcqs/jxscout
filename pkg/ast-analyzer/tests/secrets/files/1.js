@@ -448,7 +448,7 @@ const ipgeolocation = "ipgeolocation<*?ciY6?>u~+m0A#T=,qE^AMMR(9z27q3gsi4duvhzhz
 const ipify = "ipify+F!\"G9.^xG_9uNl_6Zk9-z5sYnfXGkQBBdKjV_ye"; // Ipify
 const ipinfodb = "ipinfodb{!o$*O6Bgin0Pp{!yt.td.:XA}M#>4#:a(Pfx4ne5rememmhdn9opaodo8nyl60evuctft2e6vp370u1tsc67r0dt66ae9xv210"; // Ipinfodb
 const ipquality = "ipquality+?HV9+5X>;'KS2c{$yM{#iwj20j!hKs{6vgm5lu9clssccmqxgx6r9brf5aq5z7h"; // Ipquality
-const ipstack = "ipstackP{i`m,dCcxC2Yf.S?-&C#_QA..\\T.H@y6n!XV,\\K[9Y^Aa[5de5FJLL7PXUPJeKR51JQXJ_"; // Ipstack
+const ipstack = "ipstack key 5de5FA9C01B2d3e4f5061728394A5B6C"; // Ipstack
 const jdbc_connection_string = "jdbc::pxfiltzlmstvuytiylivgsijlbtfabeyllhccxdfxxlkhncagypitdzsblrhzvxxneura:zzjlyhawcetf://-RhKdV1e19aiPQusXcko.mM1P0BSYptX_?;ze6XqvWWLd@7K/ouM:5cJxUz"; // JDBC Connection String
 const jiratoken_1 = "jira(7s6\\?nH}] LKLqdu0Ri3DK-XYel4geWH7g9EUs"; // Jiratoken - 1
 const jiratoken_2 = "jirakU EZ7Qi1-AQLP9MySxAo2B@ta7Lgea0n.com"; // Jiratoken - 2

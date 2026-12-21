@@ -4,9 +4,9 @@ import (
 	"context"
 	"log/slog"
 
-	assetfetcher "github.com/herraristotle/jxscout/internal/core/asset-fetcher"
-	assetservice "github.com/herraristotle/jxscout/internal/core/asset-service"
-	dbeventbus "github.com/herraristotle/jxscout/internal/core/dbeventbus"
+	assetfetcher "github.com/hugojcqs/jxscout/internal/core/asset-fetcher"
+	assetservice "github.com/hugojcqs/jxscout/internal/core/asset-service"
+	dbeventbus "github.com/hugojcqs/jxscout/internal/core/dbeventbus"
 
 	"github.com/jmoiron/sqlx"
 )

@@ -308,6 +308,29 @@ export const sinkOf = (node: N, around: N[]): Sink | null => {
   return null;
 };
 
+// A start that leaves a URL on its origin whatever follows: a path of more
+// than `/` ("/" + x is //evil.example when x says so), a query, a fragment, or
+// a whole origin with what ends it.
+const FIXED_ORIGIN = /^(\/[^/\\]|\.{1,2}\/|[#?]|https?:\/\/[^/?#\\@]+[/?#])/;
+const URL_KIND = /^(navigation|url-attribute|script-src)$/;
+
+/** The text a value always starts with, as far as one expression says it. */
+const startOf = (node: N): string => {
+  node = unwrap(node);
+  if (node?.type === "TemplateLiteral") {
+    return node.quasis[0]?.value.cooked ?? "";
+  }
+  if (node?.type === "BinaryExpression" && node.operator === "+") {
+    return startOf(node.left);
+  }
+  // "#".concat(x), as a compiler writes a template
+  const callee = node?.type === "CallExpression" && unwrap(node.callee);
+  if (callee && callee.type === "MemberExpression" && propertyName(callee) === "concat") {
+    return startOf(callee.object);
+  }
+  return stringOf(node) ?? "";
+};
+
 /** A sink worth a row: one whose value the code does not fix. */
 export const openSinkOf = (node: N, around: N[]): Sink | null => {
   const sink = sinkOf(node, around);
@@ -332,6 +355,9 @@ const sinkAnalyzerBuilder = (
     }
     const sanitizer =
       sink.sanitizer ?? (sink.value ? sanitizerOf(sink.value, ancestors) : null);
+    // Tagged and still reported: the rest of the URL is the visitor's, and a reader may want it.
+    const start = sink.value && URL_KIND.test(sink.kind) ? startOf(sink.value) : "";
+    const fixed = FIXED_ORIGIN.test(start);
     matchesReturn.push({
       filePath: args.filePath,
       analyzerName: SINK_ANALYZER_NAME,
@@ -342,6 +368,7 @@ const sinkAnalyzerBuilder = (
         [`sink-${sink.kind}`]: true,
         ...(flow && { tainted: true }),
         ...(sanitizer && { sanitized: true }),
+        ...(fixed && { "fixed-origin": true }),
       },
       extra: {
         sink: sink.name,
@@ -355,6 +382,7 @@ const sinkAnalyzerBuilder = (
           },
         }),
         ...(sanitizer && { sanitizer }),
+        ...(fixed && { starts: start.slice(0, 100) }),
       },
     });
   };

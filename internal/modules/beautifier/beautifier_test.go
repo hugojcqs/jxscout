@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/herraristotle/jxscout/internal/core/common"
+	"github.com/hugojcqs/jxscout/internal/core/common"
 )
 
 // A site chooses the names of its scripts, and oxfmt.config.ts is one: the

@@ -11,12 +11,12 @@ import (
 	"strings"
 	"time"
 
-	assetservice "github.com/herraristotle/jxscout/internal/core/asset-service"
-	"github.com/herraristotle/jxscout/internal/core/common"
-	"github.com/herraristotle/jxscout/internal/core/dbeventbus"
-	"github.com/herraristotle/jxscout/internal/core/errutil"
-	"github.com/herraristotle/jxscout/internal/modules/ingestion"
-	jxscouttypes "github.com/herraristotle/jxscout/pkg/types"
+	assetservice "github.com/hugojcqs/jxscout/internal/core/asset-service"
+	"github.com/hugojcqs/jxscout/internal/core/common"
+	"github.com/hugojcqs/jxscout/internal/core/dbeventbus"
+	"github.com/hugojcqs/jxscout/internal/core/errutil"
+	"github.com/hugojcqs/jxscout/internal/modules/ingestion"
+	jxscouttypes "github.com/hugojcqs/jxscout/pkg/types"
 	"github.com/pkg/errors"
 )
 

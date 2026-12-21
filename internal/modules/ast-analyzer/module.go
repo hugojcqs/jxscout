@@ -13,17 +13,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/herraristotle/jxscout/internal/core/common"
-	"github.com/herraristotle/jxscout/internal/core/dbeventbus"
-	"github.com/herraristotle/jxscout/internal/core/errutil"
-	"github.com/herraristotle/jxscout/internal/modules/beautifier"
-	"github.com/herraristotle/jxscout/internal/modules/sourcemaps"
-	jxscouttypes "github.com/herraristotle/jxscout/pkg/types"
+	"github.com/hugojcqs/jxscout/internal/core/common"
+	"github.com/hugojcqs/jxscout/internal/core/dbeventbus"
+	"github.com/hugojcqs/jxscout/internal/core/errutil"
+	"github.com/hugojcqs/jxscout/internal/modules/beautifier"
+	"github.com/hugojcqs/jxscout/internal/modules/sourcemaps"
+	jxscouttypes "github.com/hugojcqs/jxscout/pkg/types"
 )
 
 // Raised whenever the analyzers or the way their matches are stored change:
 // a file analysed by an older version is analysed again the next time it is saved.
-const analyzerVersion = 9
+const analyzerVersion = 10
 
 //go:embed ast-analyzer.js
 var astAnalyzerBinary []byte

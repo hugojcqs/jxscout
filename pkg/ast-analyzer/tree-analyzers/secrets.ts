@@ -386,7 +386,8 @@ const SECRET_PATTERNS = [
   },
   {
     name: "Bitbar",
-    regex: new RegExp("(?:bitbar).{0,40}\\b([0-9a-z]{32})\\b"),
+    // Capitals here and in Ipquality and "Zipapi - 3": the source's rules had none, and trufflehog's detectors, which they come from, now do.
+    regex: new RegExp("(?:bitbar).{0,40}\\b([0-9a-zA-Z]{32})\\b"),
   },
   {
     name: "Bitcoinaverage",
@@ -1668,11 +1669,11 @@ const SECRET_PATTERNS = [
   },
   {
     name: "Ipquality",
-    regex: new RegExp("(?:ipquality).{0,40}\\b([0-9a-z]{32})\\b"),
+    regex: new RegExp("(?:ipquality).{0,40}\\b([0-9a-zA-Z]{32})\\b"),
   },
   {
     name: "Ipstack",
-    regex: new RegExp("(?:ipstack).{0,40}\\b([a-fA-f0-9]{32})\\b"),
+    regex: new RegExp("(?:ipstack).{0,40}\\b([a-fA-F0-9]{32})\\b"),
   },
   {
     name: "JDBC Connection String",
@@ -3468,7 +3469,7 @@ const SECRET_PATTERNS = [
   },
   {
     name: "Zipapi - 3",
-    regex: new RegExp("(?:zipapi).{0,40}\\b([0-9a-z]{32})\\b"),
+    regex: new RegExp("(?:zipapi).{0,40}\\b([0-9a-zA-Z]{32})\\b"),
   },
   {
     name: "Zipcodeapi",

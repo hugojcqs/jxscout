@@ -1,4 +1,4 @@
-module github.com/herraristotle/jxscout
+module github.com/hugojcqs/jxscout
 
 go 1.23.2
 

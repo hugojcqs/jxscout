@@ -16,7 +16,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/herraristotle/jxscout/internal/core/errutil"
+	"github.com/hugojcqs/jxscout/internal/core/errutil"
 )
 
 func NormalizeURL(rawURL string) string {

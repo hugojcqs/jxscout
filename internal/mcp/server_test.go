@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/herraristotle/jxscout/pkg/jxscout"
-	jxscouttypes "github.com/herraristotle/jxscout/pkg/types"
+	"github.com/hugojcqs/jxscout/pkg/jxscout"
+	jxscouttypes "github.com/hugojcqs/jxscout/pkg/types"
 )
 
 // start gives a server on a project of its own, under a home of its own.
@@ -119,6 +119,19 @@ func TestArgumentsAreChecked(t *testing.T) {
 	} {
 		if answer := call(t, s, "matches", arguments); answer["error"] != "bad_arguments" {
 			t.Errorf("%s: want bad_arguments, got %v", name, answer)
+		}
+	}
+
+	// Text is taken, with a character of several bytes where the check stops reading.
+	if !isText(strings.Repeat("a", 1023) + "é;") {
+		t.Error("a body of text was refused")
+	}
+
+	// A body still compressed, as a JSON string carries it, and one of control bytes.
+	for _, body := range []string{"\uFFFD\uFFFD\x1f\uFFFDfunction", "\x05x\x10\x00var a"} {
+		answer := call(t, s, "ingest", map[string]any{"url": "https://app.example.com/a.js", "body": body})
+		if answer["error"] != "bad_arguments" {
+			t.Errorf("body %q: want bad_arguments, got %v", body, answer)
 		}
 	}
 }
@@ -391,6 +404,21 @@ func TestPipeline(t *testing.T) {
 	read := call(t, s, "read", map[string]any{"file": match["file"], "offset": match["line"].(float64) - 1, "limit": 1})
 	if text := fmt.Sprint(read["item"].(map[string]any)["text"]); !strings.Contains(text, "/api/from-source") {
 		t.Errorf("%s line %v does not hold the match: %q", match["file"], match["line"], text)
+	}
+
+	// The bundle was formatted, or its first statement would share its line with the next: a formatter that fails leaves the file as received and says so in the log alone.
+	formatted := false
+	for _, item := range call(t, s, "matches", map[string]any{"value": "*/api/from-bundle*"})["items"].([]any) {
+		row := item.(map[string]any)
+		if !strings.HasSuffix(fmt.Sprint(row["file"]), "static/app.js") {
+			continue
+		}
+		line := call(t, s, "read", map[string]any{"file": row["file"], "offset": row["line"].(float64) - 1, "limit": 1})
+		text := fmt.Sprint(line["item"].(map[string]any)["text"])
+		formatted = strings.Contains(text, "/api/from-bundle") && !strings.Contains(text, "Worker")
+	}
+	if !formatted {
+		t.Error("static/app.js was not formatted")
 	}
 
 	hits := call(t, s, "search", map[string]any{"pattern": `/api/from-(bundle|source)`, "kind": []string{"js", "source"}})

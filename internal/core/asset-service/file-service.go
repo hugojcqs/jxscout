@@ -11,8 +11,8 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/herraristotle/jxscout/internal/core/common"
-	"github.com/herraristotle/jxscout/internal/core/errutil"
+	"github.com/hugojcqs/jxscout/internal/core/common"
+	"github.com/hugojcqs/jxscout/internal/core/errutil"
 )
 
 const (

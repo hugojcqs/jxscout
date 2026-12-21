@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/herraristotle/jxscout/internal/core/errutil"
+	"github.com/hugojcqs/jxscout/internal/core/errutil"
 
 	"github.com/PuerkitoBio/goquery"
 )

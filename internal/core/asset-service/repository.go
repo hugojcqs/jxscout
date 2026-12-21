@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/herraristotle/jxscout/internal/core/errutil"
+	"github.com/hugojcqs/jxscout/internal/core/errutil"
 
 	"github.com/jmoiron/sqlx"
 	_ "github.com/mattn/go-sqlite3"

@@ -9,10 +9,10 @@ import (
 
 	"github.com/jmoiron/sqlx"
 
-	"github.com/herraristotle/jxscout/internal/core/common"
-	"github.com/herraristotle/jxscout/internal/core/dbeventbus"
-	"github.com/herraristotle/jxscout/internal/core/errutil"
-	"github.com/herraristotle/jxscout/pkg/constants"
+	"github.com/hugojcqs/jxscout/internal/core/common"
+	"github.com/hugojcqs/jxscout/internal/core/dbeventbus"
+	"github.com/hugojcqs/jxscout/internal/core/errutil"
+	"github.com/hugojcqs/jxscout/pkg/constants"
 )
 
 const (

@@ -13,12 +13,12 @@ import (
 	"strings"
 	"time"
 
-	assetfetcher "github.com/herraristotle/jxscout/internal/core/asset-fetcher"
-	assetservice "github.com/herraristotle/jxscout/internal/core/asset-service"
-	"github.com/herraristotle/jxscout/internal/core/common"
-	"github.com/herraristotle/jxscout/internal/core/dbeventbus"
-	"github.com/herraristotle/jxscout/internal/core/errutil"
-	jxscouttypes "github.com/herraristotle/jxscout/pkg/types"
+	assetfetcher "github.com/hugojcqs/jxscout/internal/core/asset-fetcher"
+	assetservice "github.com/hugojcqs/jxscout/internal/core/asset-service"
+	"github.com/hugojcqs/jxscout/internal/core/common"
+	"github.com/hugojcqs/jxscout/internal/core/dbeventbus"
+	"github.com/hugojcqs/jxscout/internal/core/errutil"
+	jxscouttypes "github.com/hugojcqs/jxscout/pkg/types"
 )
 
 // TopicFetch carries one Candidate. A page is answered at once and what it

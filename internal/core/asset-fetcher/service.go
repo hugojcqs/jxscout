@@ -16,7 +16,7 @@ import (
 
 	"go.uber.org/ratelimit"
 
-	"github.com/herraristotle/jxscout/internal/core/errutil"
+	"github.com/hugojcqs/jxscout/internal/core/errutil"
 )
 
 // blockedFetchRanges are refused on connect. Link-local covers the cloud

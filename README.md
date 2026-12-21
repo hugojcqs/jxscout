@@ -91,9 +91,9 @@ none has one, the rest of that directory is not asked.
 | Analyzer | A match | Tags to filter on |
 |---|---|---|
 | `request` | one call that sends a request (`fetch`, `axios`, `$.ajax`, `XMLHttpRequest`, `sendBeacon`, `WebSocket`, `EventSource`), as `POST /api/v2/orders/{id}/refund`; `extra` has the body keys, the header names and the query keys | `method-post`, `api-fetch` |
-| `sink` | a place where a value becomes HTML, code, a navigation, a URL attribute or a template, in plain DOM, jQuery, Lit, a router's `push` and `navigate`, and the code React, Vue, Angular and Svelte compile to; in a `.vue` or `.svelte` file, `v-html` and `{@html}` too; a Trusted Types policy that passes its input through | `sink-html`, `sink-code`, `sink-navigation`, `sink-trust-bypass`, `tainted`, `sanitized` |
+| `sink` | a place where a value becomes HTML, code, a navigation, a URL attribute or a template, in plain DOM, jQuery, Lit, a router's `push` and `navigate`, and the code React, Vue, Angular and Svelte compile to; in a `.vue` or `.svelte` file, `v-html` and `{@html}` too; a Trusted Types policy that passes its input through | `sink-html`, `sink-code`, `sink-navigation`, `sink-trust-bypass`, `tainted`, `sanitized`, `fixed-origin` |
 | `source` | a read of what an attacker can set: the URL, `window.name`, the referrer, storage, a cookie, a router's query and parameters | `source-url`, `source-route` |
-| `message-listener` | a `message` handler, with how it checks the sender and the sinks its code reaches; the `origin-` tags are set on a window's handler alone, since a worker's or a port's message has no origin to check | `target-window`, `origin-none`, `origin-weak`, `origin-checked`, `handler-sink` |
+| `message-listener` | a `message` handler, with how it checks the sender and the sinks its code reaches; the `origin-` tags are set on a window's handler alone, since a worker's or a port's message has no origin to check. A handler a factory returns (`addEventListener("message", makeHandler(done))`) or a property holds (`this.heard = …`) is followed in the same file; `extra.origin` is `unknown` when the file does not say which function it is | `target-window`, `origin-none`, `origin-weak`, `origin-checked`, `handler-sink` |
 | `route` | a page of the application, from a React Router, Vue Router or Angular route table, a `<Route>` or Next.js's build manifest; `extra` has its guards, its `meta` keys and the chunk it loads. Each is a page to `ingest` | `route-dynamic`, `guarded` |
 | `access-check` | a role or a permission the code compares against, as `admin` or `orders:refund` | |
 | `csp` | a page's Content-Security-Policy and what it leaves open, in the page's inline files | `csp-none`, `csp-report-only`, `csp-unsafe-inline`, `csp-unsafe-eval`, `csp-wildcard` |
@@ -108,7 +108,12 @@ as the argument of a call to the function the sink is in, within one file;
 `extra.from` names the source and `extra.via` the way. `sanitized` means the
 value went through `DOMPurify.sanitize` or the like first. A sink without
 `tainted` is not cleared: its value may come from another file, or through a
-library's own function.
+library's own function. `fixed-origin` on a navigation, a URL attribute or a
+script URL means the code writes the start of the URL (`extra.starts`), and
+that start keeps it on one origin: `"/users/" + id`, `"#" + tab`,
+`"https://api.example.com/" + path`. It is no open redirect; the rest of the
+URL may still be the visitor's. `"/" + x` is not tagged: it is `//evil.example`
+when `x` says so.
 
 A constant given once in the same file is put in the paths that use it, so
 `` `${API}/orders/${id}` `` reads `/api/v2/orders/{id}`. A request made through
@@ -177,7 +182,7 @@ The server speaks the handshake revisions of the protocol (`2024-11-05` to
 | Tool | |
 |---|---|
 | `overview` | the scope, the files by kind and host, the matches by analyzer, and what the pipeline still has to do |
-| `ingest` | fetch a URL in scope and what it loads, with optional request headers; with `body`, analyse an answer already held and request only what it loads. An error page is kept: it often loads the whole application |
+| `ingest` | fetch a URL in scope and what it loads, with optional request headers; with `body`, analyse an answer already held and request only what it loads; the body is text, so one recorded compressed is decoded first, and is refused otherwise. An error page is kept: it often loads the whole application |
 | `fetches` | every URL jxscout was led to and its outcome, by outcome, source or URL |
 | `files` | the saved files: kind, host, the URL they came from, number of matches |
 | `matches` | what the analyzers found, by analyzer, host, file, value or tag; `unique` for one item per value; `new_since` for what a host first showed from a date on, which is what a deploy added |

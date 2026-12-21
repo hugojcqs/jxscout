@@ -117,6 +117,46 @@ const ANALYZERS = {
 
 export type AnalyzerType = keyof typeof ANALYZERS;
 
+/**
+ * One visitor for several analyzers: every node goes to each that asked for
+ * its type. One that throws on a file must not cost the file the others'
+ * matches: it stops there, and the file says so.
+ */
+export function together(
+  analyzers: Record<string, Visitor>,
+  args: AnalyzerParams,
+  results: AnalyzerMatch[]
+): Visitor {
+  const visitors: Record<string, (node: any, ancestors: any[]) => void> = {};
+  for (const [type, visitor] of Object.entries(analyzers)) {
+    let failed = false;
+    for (const [node, visit] of Object.entries(visitor)) {
+      const before = visitors[node];
+      visitors[node] = (n, ancestors) => {
+        before?.(n, ancestors);
+        if (failed) {
+          return;
+        }
+        try {
+          (visit as (node: any, ancestors: any[]) => void)(n, ancestors);
+        } catch (error) {
+          failed = true;
+          results.push({
+            filePath: args.filePath,
+            analyzerName: "analyzer-error",
+            value: `${type}: ${error instanceof Error ? error.message : String(error)}`,
+            start: args.position(n.start),
+            end: args.position(n.start),
+            tags: {},
+            extra: { analyzer: type },
+          });
+        }
+      };
+    }
+  }
+  return visitors as Visitor;
+}
+
 export function analyzeFile(
   filePath: string,
   analyzersToRun?: AnalyzerType[]
@@ -143,40 +183,13 @@ export function analyzeFile(
     });
   }
 
-  // Every node goes to each analyzer that asked for its type.
-  const visitors: Record<string, (node: any, ancestors: any[]) => void> = {};
+  const built: Record<string, Visitor> = {};
   for (const [type, build] of Object.entries(ANALYZERS)) {
-    if (analyzersToRun && !analyzersToRun.includes(type as AnalyzerType)) {
-      continue;
-    }
-    // One analyzer that throws on a file must not cost the file the others'
-    // matches: it stops there, and the file says so.
-    let failed = false;
-    for (const [node, visit] of Object.entries(build(args, results))) {
-      const before = visitors[node];
-      visitors[node] = (n, ancestors) => {
-        before?.(n, ancestors);
-        if (failed) {
-          return;
-        }
-        try {
-          visit(n, ancestors);
-        } catch (error) {
-          failed = true;
-          results.push({
-            filePath: args.filePath,
-            analyzerName: "analyzer-error",
-            value: `${type}: ${error instanceof Error ? error.message : String(error)}`,
-            start: args.position(n.start),
-            end: args.position(n.start),
-            tags: {},
-            extra: { analyzer: type },
-          });
-        }
-      };
+    if (!analyzersToRun || analyzersToRun.includes(type as AnalyzerType)) {
+      built[type] = build(args, results);
     }
   }
-  traverse(args.ast, visitors as Visitor);
+  traverse(args.ast, together(built, args, results));
 
   if (isComponent(filePath) && (!analyzersToRun || analyzersToRun.includes("sink"))) {
     results.push(...templateSinks(filePath, args.source, args.position));

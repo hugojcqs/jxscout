@@ -454,8 +454,14 @@ const treeOf = (ast: N): Tree => {
 
   const method = (name: string | undefined, fn: N) => {
     fn = unwrap(fn);
-    if (name && isFunction(fn)) {
-      tree!.methods.set(name, [...(tree!.methods.get(name) ?? []), fn]);
+    if (!name || !isFunction(fn)) {
+      return;
+    }
+    const known = tree!.methods.get(name);
+    if (known) {
+      known.push(fn);
+    } else {
+      tree!.methods.set(name, [fn]);
     }
   };
 
@@ -527,6 +533,113 @@ export const functionOf = (ast: N, node: N, around: N[]): N | undefined => {
     return functionOf(ast, node.arguments[0], around);
   }
   return undefined;
+};
+
+/** What a function hands back: an arrow's expression, or each `return` of its own body. */
+const returnedBy = (fn: N): N[] => {
+  if (fn.body.type !== "BlockStatement") {
+    return [fn.body];
+  }
+  const found: N[] = [];
+  walk(fn.body, {
+    enter(node: N) {
+      if (isFunction(node)) {
+        this.skip();
+      } else if (node.type === "ReturnStatement" && node.argument) {
+        found.push(node.argument);
+      }
+    },
+  });
+  return found;
+};
+
+const givenByName = new WeakMap<object, Map<string, N[]>>();
+
+/** The one place a file gives a property of this name a value that is no function written there, `void 0` aside. */
+const givenOnce = (ast: N, name: string): N | undefined => {
+  let all = givenByName.get(ast);
+  if (!all) {
+    all = new Map();
+    givenByName.set(ast, all);
+    for (const node of sitesOf(ast)) {
+      if (node.type !== "AssignmentExpression" || node.operator !== "=") {
+        continue;
+      }
+      const left = unwrap(node.left);
+      const right = unwrap(node.right);
+      const key = left.type === "MemberExpression" ? propertyName(left) : undefined;
+      // `exports.onMessage = void 0` comes before the real one in what TypeScript compiles.
+      if (!key || isFunction(right) || right.type === "UnaryExpression") {
+        continue;
+      }
+      const known = all.get(key);
+      if (known) {
+        known.push(node);
+      } else {
+        all.set(key, [node]);
+      }
+    }
+  }
+  const found = all.get(name);
+  return found?.length === 1 ? found[0] : undefined;
+};
+
+/**
+ * What `function (e) { return t.apply(this, arguments); }` passes everything
+ * to, as a compiler writes an async function: the checks are in `t`, and a
+ * wrapper read for itself would be said to make none.
+ */
+const forwardsTo = (fn: N): N | undefined => {
+  const only = fn.body.type === "BlockStatement" && fn.body.body.length === 1 && fn.body.body[0];
+  const call = only && only.type === "ReturnStatement" && only.argument && unwrap(only.argument);
+  const callee = call && call.type === "CallExpression" && unwrap(call.callee);
+  return callee &&
+    callee.type === "MemberExpression" &&
+    propertyName(callee) === "apply" &&
+    unwrap(call.arguments[1])?.name === "arguments"
+    ? callee.object
+    : undefined;
+};
+
+/**
+ * The functions an expression stands for: `functionOf`'s, or what the file
+ * says less directly. A function a factory returns
+ * (`addEventListener("message", makeHandler(origin, done))`), through a second
+ * factory too, and what a property was given elsewhere
+ * (`this.handler = makeHandler(…)`, `exports.onMessage = onMessage`).
+ */
+export const functionsOf = (ast: N, node: N, around: N[], depth = 0): N[] => {
+  node = unwrap(node);
+  if (!node || depth > 3) {
+    return [];
+  }
+  // A factory first: `handlerFor(callback)` returns the function that hears the event, and the callback hears its data.
+  const callee = node.type === "CallExpression" && unwrap(node.callee);
+  if (callee && !(callee.type === "MemberExpression" && propertyName(callee) === "bind")) {
+    const factory = functionOf(ast, callee, around);
+    const returned = factory
+      ? returnedBy(factory).flatMap((value) => functionsOf(ast, value, pathTo(ast, value), depth + 1))
+      : [];
+    if (returned.length > 0) {
+      return [...new Set(returned)];
+    }
+  }
+  const direct = functionOf(ast, node, around);
+  if (direct) {
+    const target = forwardsTo(direct);
+    return target ? functionsOf(ast, target, pathTo(ast, target), depth + 1) : [direct];
+  }
+  if (node.type === "Identifier") {
+    const constant = constantOf(node, around);
+    return constant ? functionsOf(ast, constant.value, constant.around, depth + 1) : [];
+  }
+  if (node.type === "MemberExpression") {
+    const stored = storedIn(ast, node, around);
+    const once = stored.length === 0 && givenOnce(ast, propertyName(node) ?? "");
+    const given = once ? [{ value: once.right, path: pathTo(ast, once) }] : stored;
+    return [...new Set(given.flatMap(({ value, path }) => functionsOf(ast, value, path, depth + 1)))];
+  }
+  return [];
 };
 
 /**

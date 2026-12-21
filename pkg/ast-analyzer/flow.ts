@@ -8,6 +8,7 @@ import {
   names as boundNames,
   storedIn,
   functionOf,
+  functionsOf,
   isFunction,
   isRead,
   lookup,
@@ -187,9 +188,8 @@ export const findListeners = (ast: N): Listener[] => {
     ) {
       return;
     }
-    const fn = functionOf(ast, handler, path);
     const handlers: Listener["handlers"] = [];
-    if (fn) {
+    for (const fn of functionsOf(ast, handler, path)) {
       const names = emptyNames();
       bind(fn.params?.[0], names, "event");
       reach(ast, fn, names, 0, handlers);

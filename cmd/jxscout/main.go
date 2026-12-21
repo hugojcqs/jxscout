@@ -10,10 +10,10 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/herraristotle/jxscout/internal/mcp"
-	"github.com/herraristotle/jxscout/pkg/constants"
-	"github.com/herraristotle/jxscout/pkg/jxscout"
-	jxscouttypes "github.com/herraristotle/jxscout/pkg/types"
+	"github.com/hugojcqs/jxscout/internal/mcp"
+	"github.com/hugojcqs/jxscout/pkg/constants"
+	"github.com/hugojcqs/jxscout/pkg/jxscout"
+	jxscouttypes "github.com/hugojcqs/jxscout/pkg/types"
 )
 
 const usage = `jxscout %s - the JavaScript of the hosts in scope, served to an agent over MCP

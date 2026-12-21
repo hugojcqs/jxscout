@@ -10,8 +10,8 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/herraristotle/jxscout/pkg/constants"
-	jxscouttypes "github.com/herraristotle/jxscout/pkg/types"
+	"github.com/hugojcqs/jxscout/pkg/constants"
+	jxscouttypes "github.com/hugojcqs/jxscout/pkg/types"
 )
 
 const instructions = `jxscout: the JavaScript of the hosts in scope, saved, unpacked and analysed.
