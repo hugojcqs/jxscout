@@ -67,6 +67,7 @@ func Start(ctx context.Context, options jxscouttypes.Options) (*jxscouttypes.Mod
 		AssetService: assetService,
 		AssetFetcher: assetfetcher.NewAssetFetcher(assetfetcher.AssetFetcherOptions{
 			RateLimitingMaxRequestsPerSecond: options.RateLimitingMaxRequestsPerSecond,
+			Headers:                          options.Headers,
 			InScope:                          scope.IsInScope,
 		}),
 		Options:     options,

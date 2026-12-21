@@ -29,6 +29,8 @@ type Options struct {
 	ChunkDiscovererBruteForceLimit   int
 	RateLimitingMaxRequestsPerSecond int
 	DiscoverGoogleLazyChunks         bool
+	// Headers are sent on every request to a target, whatever a tool call asked for.
+	Headers map[string]string
 }
 
 // AssetService interface

@@ -82,11 +82,14 @@ type assetFetcherImpl struct {
 	client      *http.Client
 	rateLimiter ratelimit.Limiter
 	inScope     func(url string) bool
+	headers     map[string]string
 }
 
 type AssetFetcherOptions struct {
 	RateLimitingMaxRequestsPerMinute int
 	RateLimitingMaxRequestsPerSecond int
+	// Headers are set on every request, after the caller's own.
+	Headers map[string]string
 	// InScope judges every URL before it is requested, a redirect's included:
 	// the fetcher is the only thing here that sends traffic.
 	InScope func(url string) bool
@@ -154,6 +157,7 @@ func NewAssetFetcher(options AssetFetcherOptions) *assetFetcherImpl {
 		client:      c,
 		rateLimiter: rateLimiter,
 		inScope:     options.InScope,
+		headers:     options.Headers,
 	}
 }
 
@@ -181,6 +185,9 @@ func (s *assetFetcherImpl) Get(ctx context.Context, url string, headers map[stri
 		req.Header.Set(key, value)
 	}
 
+	for key, value := range s.headers {
+		req.Header.Set(key, value)
+	}
 	req.Header.Set("accept-encoding", "gzip")
 
 	resp, err := s.client.Do(req)

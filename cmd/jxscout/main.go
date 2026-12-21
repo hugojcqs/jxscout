@@ -39,6 +39,17 @@ func main() {
 	flags.IntVar(&options.RateLimitingMaxRequestsPerSecond, "rate-limit", constants.DefaultRateLimitingMaxRequestsPerSecond, "requests per second sent to the targets, 0 for no limit")
 	flags.IntVar(&options.ChunkDiscovererBruteForceLimit, "chunk-brute-force-limit", constants.DefaultChunkDiscovererBruteForceLimit, "chunks tried at most when a bundle names them by number alone")
 	flags.BoolVar(&options.DiscoverGoogleLazyChunks, "google-lazy-chunks", false, "also look for the lazy chunks of Google's Closure bundles")
+	flags.Func("header", "a header sent on every request to a target, 'Name: value', repeatable; it replaces a header of the same name a tool call carries", func(h string) error {
+		name, value, ok := strings.Cut(h, ":")
+		if !ok || strings.TrimSpace(name) == "" {
+			return fmt.Errorf("%q is not 'Name: value'", h)
+		}
+		if options.Headers == nil {
+			options.Headers = map[string]string{}
+		}
+		options.Headers[strings.TrimSpace(name)] = strings.TrimSpace(value)
+		return nil
+	})
 	flags.BoolVar(&options.Debug, "debug", false, "log every step on standard error")
 	flags.Usage = func() {
 		fmt.Fprintf(os.Stderr, usage, constants.Version)
